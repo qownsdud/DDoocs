@@ -444,7 +444,7 @@ function Stepper(props: StepperProps) {
           if (event.key === "Enter") commit(true);
           if (event.key === "Escape") setDraft(null);
         }}
-        className={`${FIELD} w-12 text-center`}
+        className={`${FIELD} w-[3.4rem] px-1 text-center tabular-nums`}
       />
       {unit && <span className="ml-0.5 text-[10px] text-slate-400">{unit}</span>}
       <Btn label={`${label} 늘리기`} shortcut={props.increaseShortcut} disabled={disabled} onClick={() => onStep(1)}>
@@ -1316,7 +1316,7 @@ export default function RibbonToolbar({
       </div>
       <div
         role="tabpanel"
-        className="flex min-h-[5.5rem] flex-wrap items-stretch gap-y-1 border-t border-slate-200 px-1 py-1 dark:border-slate-700 [.theme-sepia_&]:border-[#d9ccab]"
+        className="flex min-h-[5.25rem] flex-nowrap items-stretch gap-y-1 overflow-x-auto border-t border-slate-200/80 px-1.5 py-1 [scrollbar-width:thin] dark:border-slate-800 [.theme-sepia_&]:border-[#d9ccab]"
       >
         {(panels[activeRibbonTab] ?? homePanel)()}
       </div>

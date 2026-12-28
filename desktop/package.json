@@ -1,6 +1,6 @@
 {
-  "name": "ddoocs-studio-desktop",
-  "version": "1.0.0",
+  "name": "ddoocs-studio",
+  "version": "1.0.1",
   "description": "DDoocs Studio — HTML, PDF, DOC, DOCX, HWP, HWPX 통합 문서 편집기",
   "main": "main.cjs",
   "author": "qownsdud",
@@ -49,6 +49,10 @@
         "from": "../frontend/dist",
         "to": "frontend/dist",
         "filter": ["**/*"]
+      },
+      {
+        "from": "assets/icon.png",
+        "to": "icon.png"
       }
     ],
     "fileAssociations": [
@@ -75,6 +79,7 @@
           "Name": "DDoocs Studio",
           "Comment": "HTML, PDF, DOC, DOCX, HWP, HWPX 통합 문서 편집기",
           "Categories": "Office;WordProcessor;",
+          "StartupWMClass": "ddoocs-studio",
           "MimeType": "application/x-hwp;application/hwpx;application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/msword;application/pdf;text/html;"
         }
       }

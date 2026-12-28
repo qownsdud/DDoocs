@@ -121,6 +121,8 @@ function paragraphAttrs(blockId: string, style: ParagraphStyle): Record<string, 
     indentFirstLinePt: style.indentFirstLinePt,
     backgroundColor: style.backgroundColor ?? null,
     borderLeftColor: style.borderLeftColor ?? null,
+    borderBottomColor: style.borderBottomColor ?? null,
+    borderBottomWidthPt: style.borderBottomWidthPt ?? null,
   };
 }
 
@@ -454,6 +456,8 @@ function nodeToStyle(attrs: Record<string, any>): ParagraphStyle {
   };
   if (attrs.backgroundColor) style.backgroundColor = attrs.backgroundColor;
   if (attrs.borderLeftColor) style.borderLeftColor = attrs.borderLeftColor;
+  if (attrs.borderBottomColor) style.borderBottomColor = attrs.borderBottomColor;
+  if (attrs.borderBottomWidthPt) style.borderBottomWidthPt = attrs.borderBottomWidthPt;
   return style;
 }
 

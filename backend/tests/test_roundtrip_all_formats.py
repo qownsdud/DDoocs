@@ -237,3 +237,73 @@ def test_api_workspace_rejects_path_traversal(
 
     assert opened.status_code == 400
     assert saved.status_code == 400
+
+
+def test_foreign_cv_html_preserves_css_flex_header_and_borders() -> None:
+    from app.services.html_codec import import_html
+
+    cv_html = """<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<style>
+  @page { size: A4; margin: 14mm 16mm; }
+  body { font-family: "Noto Sans KR", sans-serif; color: #222; line-height: 1.5; }
+  .header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    border-bottom: 2px solid #222;
+    padding-bottom: 8px;
+    margin-bottom: 12px;
+  }
+  .name { font-size: 20px; font-weight: 700; color: #111827; }
+  .contact { font-size: 9.5pt; color: #475569; }
+  h2 { font-size: 12pt; font-weight: 700; border-bottom: 1px solid #333; margin: 12px 0 6px; }
+  .loc { font-style: italic; color: #64748b; }
+</style>
+</head>
+<body>
+  <div class="header">
+    <div class="left">
+      <div class="name">홍길동 Hong Gil Dong</div>
+      <div>연구 인턴 지원서</div>
+    </div>
+    <div class="contact">
+      <div>Seoul, Korea</div>
+      <div>Tel: 010-1234-5678</div>
+    </div>
+  </div>
+  <h2>관심 연구 분야</h2>
+  <p>로봇 매니퓰레이션 및 강화학습</p>
+  <div class="loc">Donam-dong, Seongbuk-gu, Seoul</div>
+</body>
+</html>"""
+
+    doc = import_html(cv_html, title="CV 테스트")
+    assert doc.pageSetup.marginTopMm == pytest.approx(14.0, abs=0.2)
+    assert doc.pageSetup.marginLeftMm == pytest.approx(16.0, abs=0.2)
+
+    # Flex header converted into a 2-column borderless table with bottom border & right-aligned contact cell.
+    tables = [b for b in doc.blocks if b.type == "table"]
+    assert len(tables) == 1
+    row = tables[0].rows[0]
+    assert len(row.cells) == 2
+    assert row.cells[0].borderLeft.style == "none"
+    assert row.cells[0].borderBottom.style == "solid"
+    assert row.cells[0].borderBottom.color == "#222222"
+    assert row.cells[1].blocks[0].style.align == "right"
+    assert "홍길동" in _text(row.cells[0].blocks)
+    assert "010-1234-5678" in _text(row.cells[1].blocks)
+
+    # Section heading kept its stylesheet border-bottom.
+    headings = [b for b in doc.blocks if b.type == "heading"]
+    assert headings and headings[0].style.borderBottomColor == "#333333"
+    assert headings[0].style.borderBottomWidthPt == pytest.approx(0.75, abs=0.1)
+
+    # Stylesheet italic + muted gray applied to .loc.
+    loc_blocks = [b for b in doc.blocks if "Seongbuk-gu" in _text([b])]
+    assert loc_blocks
+    loc_style = loc_blocks[0].inlines[0].style
+    assert loc_style.italic is True
+    assert loc_style.color == "#64748b"

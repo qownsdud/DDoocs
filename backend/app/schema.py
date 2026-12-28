@@ -60,6 +60,8 @@ class ParagraphStyle(DocModel):
     indentFirstLinePt: float = 0.0
     backgroundColor: str | None = None
     borderLeftColor: str | None = None
+    borderBottomColor: str | None = None
+    borderBottomWidthPt: float | None = None
 
 
 class TableCellNode(DocModel):

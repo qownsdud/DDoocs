@@ -122,6 +122,28 @@ export const ParagraphStyle = Extension.create({
                 ? { style: `border-left: 3px solid ${attrs.borderLeftColor}; padding-left: 8px` }
                 : {},
           },
+          borderBottomColor: {
+            default: null,
+            parseHTML: (el: HTMLElement) => el.style.borderBottomColor || null,
+            renderHTML: (attrs: Record<string, any>) => {
+              if (!attrs.borderBottomColor) return {};
+              const w = Number(attrs.borderBottomWidthPt);
+              const widthPt = Number.isFinite(w) && w > 0 ? w : 1;
+              return {
+                style: `border-bottom: ${widthPt}pt solid ${attrs.borderBottomColor}; padding-bottom: 2pt`,
+              };
+            },
+          },
+          borderBottomWidthPt: {
+            default: null,
+            parseHTML: (el: HTMLElement) => {
+              const raw = el.getAttribute("data-border-bottom-width-pt") || el.style.borderBottomWidth;
+              const n = Number.parseFloat(raw);
+              return Number.isFinite(n) && n > 0 ? n : null;
+            },
+            renderHTML: (attrs: Record<string, any>) =>
+              attrs.borderBottomWidthPt ? { "data-border-bottom-width-pt": attrs.borderBottomWidthPt } : {},
+          },
         },
       },
     ];

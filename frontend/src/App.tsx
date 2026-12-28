@@ -503,6 +503,12 @@ export default function App() {
             KeyK: () => {
               if (current.editorMode !== "view") openModal("link");
             },
+            Equal: () => current.setZoom(current.zoom + 10),
+            NumpadAdd: () => current.setZoom(current.zoom + 10),
+            Minus: () => current.setZoom(current.zoom - 10),
+            NumpadSubtract: () => current.setZoom(current.zoom - 10),
+            Digit0: () => current.setZoom(100),
+            Numpad0: () => current.setZoom(100),
           };
           action = shortcuts[event.code];
         }
@@ -520,6 +526,18 @@ export default function App() {
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [editor, save, openFile, openModal, print, flush]);
+
+  useEffect(() => {
+    const onWheel = (event: WheelEvent) => {
+      if (!(event.ctrlKey || event.metaKey)) return;
+      if (storeRef.current.activeView !== "editor") return;
+      event.preventDefault();
+      const step = event.deltaY < 0 ? 10 : -10;
+      storeRef.current.setZoom(storeRef.current.zoom + step);
+    };
+    window.addEventListener("wheel", onWheel, { passive: false });
+    return () => window.removeEventListener("wheel", onWheel);
+  }, []);
 
   useEffect(() => {
     if (!editor) return;

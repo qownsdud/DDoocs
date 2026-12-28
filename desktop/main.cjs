@@ -1,3 +1,8 @@
+if (process.platform === "linux") {
+  // Use the desktop portal (GTK4/GNOME) so Korean filenames/glyphs don't clip in GTK3 dialogs.
+  process.env.GTK_USE_PORTAL = "1";
+}
+
 const { app, BrowserWindow, dialog, ipcMain, shell } = require("electron");
 const crypto = require("crypto");
 const fs = require("fs");
@@ -5,6 +10,13 @@ const http = require("http");
 const net = require("net");
 const path = require("path");
 const { spawn } = require("child_process");
+
+// Bind X11 WM_CLASS and Wayland app_id to ddoocs-studio.desktop so GNOME groups the dock icon properly.
+app.setName("ddoocs-studio");
+if (process.platform === "linux") {
+  app.setDesktopName("ddoocs-studio.desktop");
+  app.commandLine.appendSwitch("class", "ddoocs-studio");
+}
 
 const SUPPORTED_EXTENSIONS = ["hwpx", "hwp", "docx", "doc", "pdf", "html", "htm"];
 const AUTH_TOKEN = crypto.randomBytes(24).toString("hex");
@@ -73,7 +85,9 @@ function resolvePaths() {
       backendArgsPrefix: [],
       javaBridgeDir: path.join(res, "java-bridge"),
       frontendDist: path.join(res, "frontend", "dist"),
-      iconPath: path.join(__dirname, "assets", "icon.png"),
+      iconPath: fs.existsSync(path.join(res, "icon.png"))
+        ? path.join(res, "icon.png")
+        : path.join(__dirname, "assets", "icon.png"),
     };
   }
   const root = path.resolve(__dirname, "..");
@@ -193,6 +207,11 @@ function createWindow(port) {
 
   mainWindow.on("closed", () => {
     mainWindow = null;
+  });
+
+  mainWindow.webContents.setVisualZoomLevelLimits(1, 1).catch(() => {});
+  mainWindow.webContents.on("did-finish-load", () => {
+    mainWindow.webContents.setZoomFactor(1);
   });
 
   mainWindow.loadURL(`http://127.0.0.1:${port}/`);

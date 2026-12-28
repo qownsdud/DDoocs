@@ -48,6 +48,8 @@ export interface ParagraphStyle {
   indentFirstLinePt: number;
   backgroundColor?: string | null;
   borderLeftColor?: string | null;
+  borderBottomColor?: string | null;
+  borderBottomWidthPt?: number | null;
 }
 
 export interface TableCellNode {

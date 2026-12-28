@@ -199,6 +199,9 @@ def _paragraph_css(style: ParagraphStyle) -> list[str]:
         css.append(f"background-color:{_css_value(style.backgroundColor)}")
     if style.borderLeftColor:
         css += [f"border-left:3pt solid {_css_value(style.borderLeftColor)}", "padding-left:8pt"]
+    if style.borderBottomColor:
+        width = style.borderBottomWidthPt if style.borderBottomWidthPt and style.borderBottomWidthPt > 0 else 1.0
+        css += [f"border-bottom:{_num(width)}pt solid {_css_value(style.borderBottomColor)}", "padding-bottom:2pt"]
     return css
 
 
@@ -668,6 +671,172 @@ def _text_style(tag: Tag, base: TextStyle) -> TextStyle:
     return style
 
 
+def _parse_declarations(block: str) -> dict[str, str]:
+    decls: dict[str, str] = {}
+    for part in block.split(";"):
+        name, sep, value = part.partition(":")
+        if sep:
+            key = name.strip().lower()
+            val = value.replace("!important", "").strip()
+            if key and val:
+                decls[key] = val
+    return decls
+
+
+def _css_specificity(selector: str) -> tuple[int, int, int]:
+    ids = len(re.findall(r"#[A-Za-z0-9_-]+", selector))
+    classes = len(re.findall(r"\.[A-Za-z0-9_-]+|\[[^\]]+\]|:(?!:)[A-Za-z-]+", selector))
+    cleaned = re.sub(r"#[A-Za-z0-9_-]+|\.[A-Za-z0-9_-]+|\[[^\]]+\]|::?[A-Za-z-]+(?:\([^)]*\))?", " ", selector)
+    tags = len(re.findall(r"\b[A-Za-z][A-Za-z0-9-]*\b", cleaned))
+    return (ids, classes, tags)
+
+
+def _iter_css_blocks(css_text: str) -> list[tuple[str, str]]:
+    """Extracts top-level (selector, body) pairs without descending into @media/@keyframes."""
+    text = re.sub(r"/\*.*?\*/", "", css_text, flags=re.S)
+    results: list[tuple[str, str]] = []
+    i, n = 0, len(text)
+    while i < n:
+        brace = text.find("{", i)
+        if brace == -1:
+            break
+        selector = text[i:brace].strip()
+        depth, j = 1, brace + 1
+        while j < n and depth > 0:
+            ch = text[j]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+            j += 1
+        body = text[brace + 1:j - 1].strip()
+        i = j
+        if selector and body:
+            results.append((selector, body))
+    return results
+
+
+def _apply_page_rule(body: str, page: PageSetup) -> None:
+    decls = _parse_declarations(body)
+    size = decls.get("size", "").lower().split()
+    if size:
+        if "landscape" in size:
+            page.orientation = "landscape"
+        elif "portrait" in size:
+            page.orientation = "portrait"
+        if "letter" in size:
+            page.paperSize, page.widthMm, page.heightMm = "Letter", 215.9, 279.4
+        elif "a4" in size:
+            page.paperSize, page.widthMm, page.heightMm = "A4", 210.0, 297.0
+        elif "b5" in size:
+            page.paperSize, page.widthMm, page.heightMm = "B5", 182.0, 257.0
+        elif "legal" in size:
+            page.paperSize, page.widthMm, page.heightMm = "Legal", 215.9, 355.6
+    margin_val = decls.get("margin")
+    if margin_val:
+        parts = [_length_mm(p) for p in margin_val.split()]
+        parts = [p for p in parts if p is not None]
+        if len(parts) == 1:
+            page.marginTopMm = page.marginRightMm = page.marginBottomMm = page.marginLeftMm = parts[0]
+        elif len(parts) == 2:
+            page.marginTopMm = page.marginBottomMm = parts[0]
+            page.marginLeftMm = page.marginRightMm = parts[1]
+        elif len(parts) == 3:
+            page.marginTopMm, page.marginLeftMm, page.marginBottomMm = parts[0], parts[1], parts[2]
+            page.marginRightMm = parts[1]
+        elif len(parts) >= 4:
+            page.marginTopMm, page.marginRightMm, page.marginBottomMm, page.marginLeftMm = parts[:4]
+
+
+def _inline_stylesheets(soup: BeautifulSoup, page: PageSetup) -> None:
+    """Applies <style> declarations beneath each element's own inline style."""
+    css_chunks = [tag.get_text() for tag in soup.find_all("style")]
+    if not css_chunks:
+        return
+    # Skip pseudo-elements/pseudo-classes that soupsieve may reject or misapply.
+    skip_re = re.compile(r"::(before|after|first-line|first-letter|marker)|:(hover|focus|active|visited|before|after)\b")
+    matched_rules: dict[int, tuple[Tag, list[tuple[tuple[int, int, int], int, dict[str, str]]]]] = {}
+    order = 0
+
+    for chunk in css_chunks:
+        for raw_sel, body in _iter_css_blocks(chunk):
+            low_sel = raw_sel.lower()
+            if low_sel.startswith("@page"):
+                _apply_page_rule(body, page)
+                continue
+            if low_sel.startswith("@"):
+                continue
+            decls = _parse_declarations(body)
+            if not decls:
+                continue
+            for sel in raw_sel.split(","):
+                sel = sel.strip()
+                if not sel or skip_re.search(sel):
+                    continue
+                try:
+                    hits = soup.select(sel)
+                except Exception:
+                    continue
+                spec = _css_specificity(sel)
+                for tag in hits:
+                    if not isinstance(tag, Tag) or tag.name in _SKIPPED:
+                        continue
+                    bucket = matched_rules.setdefault(id(tag), (tag, []))
+                    bucket[1].append((spec, order, decls))
+                order += 1
+
+    # Also honor :root CSS custom properties (--var: value) cleanly.
+    css_vars: dict[str, str] = {}
+    for chunk in css_chunks:
+        for raw_sel, body in _iter_css_blocks(chunk):
+            if ":root" in raw_sel.lower():
+                for k, v in _parse_declarations(body).items():
+                    if k.startswith("--"):
+                        css_vars[k] = v
+
+    def resolve_vars(val: str) -> str:
+        if "var(" not in val or not css_vars:
+            return val
+        return re.sub(
+            r"var\(\s*(--[A-Za-z0-9_-]+)(?:\s*,\s*([^)]+))?\s*\)",
+            lambda m: css_vars.get(m.group(1), (m.group(2) or "").strip()),
+            val,
+        )
+
+    for tag, entries in matched_rules.values():
+        merged: dict[str, str] = {}
+        for _, _, decls in sorted(entries, key=lambda item: (item[0], item[1])):
+            for k, v in decls.items():
+                if not k.startswith("--"):
+                    merged[k] = resolve_vars(v)
+        # Preserve element's own inline style with highest priority.
+        inline_decls = _css(tag)
+        for k, v in inline_decls.items():
+            merged[k] = resolve_vars(v)
+        if merged:
+            tag["style"] = "; ".join(f"{k}: {v}" for k, v in merged.items())
+
+
+def _expand_margin_shorthand(css: dict[str, str]) -> dict[str, float]:
+    out: dict[str, float] = {}
+    raw = css.get("margin")
+    if raw:
+        parts = [_length_pt(p) for p in raw.split()]
+        if all(p is not None for p in parts):
+            vals = [float(p) for p in parts if p is not None]
+            if len(vals) == 1:
+                out["top"] = out["right"] = out["bottom"] = out["left"] = vals[0]
+            elif len(vals) == 2:
+                out["top"] = out["bottom"] = vals[0]
+                out["left"] = out["right"] = vals[1]
+            elif len(vals) == 3:
+                out["top"], out["left"], out["bottom"] = vals[0], vals[1], vals[2]
+                out["right"] = vals[1]
+            elif len(vals) >= 4:
+                out["top"], out["right"], out["bottom"], out["left"] = vals[:4]
+    return out
+
+
 def _paragraph_style(tag: Tag, base: ParagraphStyle) -> ParagraphStyle:
     style = base.model_copy()
     css = _css(tag)
@@ -684,6 +853,11 @@ def _paragraph_style(tag: Tag, base: ParagraphStyle) -> ParagraphStyle:
         style.lineHeight = float(height) * 100
     elif points := _length_pt(height):
         style.lineHeight = round(points / (_length_pt(css.get("font-size")) or 10.5) * 100, 2)
+
+    margins = _expand_margin_shorthand(css)
+    for side, field in (("top", "spaceBeforePt"), ("bottom", "spaceAfterPt"), ("left", "indentLeftPt")):
+        if side in margins:
+            setattr(style, field, max(0.0, margins[side]))
     for prop, field in (("margin-top", "spaceBeforePt"), ("margin-bottom", "spaceAfterPt"),
                         ("margin-left", "indentLeftPt"), ("text-indent", "indentFirstLinePt")):
         if (points := _length_pt(css.get(prop))) is not None:
@@ -691,9 +865,18 @@ def _paragraph_style(tag: Tag, base: ParagraphStyle) -> ParagraphStyle:
     if tag.name not in ("td", "th", "table"):
         background = _color(css.get("background-color") or css.get("background"))
         style.backgroundColor = background or style.backgroundColor
-        for part in re.findall(r"rgba?\([^)]*\)|\S+", css.get("border-left", "")):
-            style.borderLeftColor = _color(part) or style.borderLeftColor
+        left_spec = _border(css.get("border-left"))
+        if left_spec and left_spec.style != "none" and left_spec.widthPt > 0:
+            style.borderLeftColor = left_spec.color
         style.borderLeftColor = _color(css.get("border-left-color")) or style.borderLeftColor
+        bottom_spec = _border(css.get("border-bottom"))
+        if bottom_spec and bottom_spec.style != "none" and bottom_spec.widthPt > 0:
+            style.borderBottomColor = bottom_spec.color
+            style.borderBottomWidthPt = bottom_spec.widthPt
+        if color := _color(css.get("border-bottom-color")):
+            style.borderBottomColor = color
+        if (bw := _length_pt(css.get("border-bottom-width"))) is not None and bw > 0:
+            style.borderBottomWidthPt = bw
     return style
 
 
@@ -904,7 +1087,88 @@ class _Importer:
         if tag.name == "p":
             blocks = self.container(children, text, para, kind)
             return blocks or [BlockNode(type=kind, style=para)]
+        # Horizontal flex / multi-column grid containers -> borderless layout table.
+        if tag.name in _CONTAINERS:
+            flex_table = self._try_flex_or_grid_table(tag, text, para)
+            if flex_table is not None:
+                return [flex_table]
+            # Do not leak wrapper box margins/borders onto every nested child block.
+            child_para = para.model_copy(update={
+                "spaceBeforePt": 0.0,
+                "spaceAfterPt": 0.0,
+                "indentLeftPt": 0.0,
+                "backgroundColor": None,
+                "borderLeftColor": None,
+                "borderBottomColor": None,
+                "borderBottomWidthPt": None,
+            })
+            return self.container(children, text, child_para, kind)
         return self.container(children, text, para, kind)
+
+    def _try_flex_or_grid_table(
+        self, tag: Tag, text: TextStyle, para: ParagraphStyle
+    ) -> BlockNode | None:
+        css = _css(tag)
+        display = css.get("display", "").lower()
+        is_flex = display in ("flex", "inline-flex") and css.get("flex-direction", "row").lower() in ("row", "row-reverse")
+        is_grid = display in ("grid", "inline-grid") and bool(css.get("grid-template-columns"))
+        if not (is_flex or is_grid):
+            return None
+        elem_children = [c for c in tag.children if isinstance(c, Tag) and c.name not in _SKIPPED]
+        if not (2 <= len(elem_children) <= 4):
+            return None
+        # Only convert leaf-ish horizontal layouts (avoid turning whole-page layouts into giant tables).
+        if any(c.find("table") is not None for c in elem_children):
+            return None
+
+        no_border = BorderSpec(style="none", widthPt=0.0, color="#000000")
+        bottom_border = _border(css.get("border-bottom")) or no_border
+        top_border = _border(css.get("border-top")) or no_border
+        pad_bottom = _length_pt(css.get("padding-bottom")) or 4.0
+        justify = css.get("justify-content", "").lower()
+        align_items = css.get("align-items", "").lower()
+        valign = "top" if align_items in ("flex-start", "start") else "bottom" if align_items in ("flex-end", "end") else "middle"
+        bg = _color(css.get("background-color") or css.get("background"))
+
+        cells: list[TableCellNode] = []
+        col_widths: list[float] = []
+        total_w = 170.0
+        for idx, child in enumerate(elem_children):
+            child_css = _css(child)
+            child_text = _text_style(child, text)
+            child_para = _paragraph_style(child, ParagraphStyle(align=para.align, lineHeight=para.lineHeight))
+            if is_flex and justify == "space-between" and idx == len(elem_children) - 1 and not child_css.get("text-align"):
+                child_para.align = "right"
+            # Also handle nested blocks inside each flex column cleanly.
+            child_blocks = self.container(list(child.children), child_text, child_para) or [
+                BlockNode(type="paragraph", style=child_para)
+            ]
+            # Inherit alignment for blocks that didn't override it.
+            if is_flex and justify == "space-between" and idx == len(elem_children) - 1:
+                for b in child_blocks:
+                    if b.type in ("paragraph", "heading") and b.style.align == "left":
+                        b.style.align = "right"
+            w_mm = _length_mm(child_css.get("width")) or round(total_w / len(elem_children), 1)
+            col_widths.append(w_mm)
+            cells.append(TableCellNode(
+                colSpan=1,
+                rowSpan=1,
+                widthMm=w_mm,
+                backgroundColor=_color(child_css.get("background-color")) or bg,
+                verticalAlign=valign,
+                borderTop=top_border,
+                borderBottom=bottom_border,
+                borderLeft=no_border,
+                borderRight=no_border,
+                paddingPt=max(2.0, min(pad_bottom, 8.0)),
+                blocks=child_blocks,
+            ))
+
+        return BlockNode(
+            type="table",
+            colWidthsMm=col_widths,
+            rows=[TableRowNode(isHeader=False, cells=cells)],
+        )
 
     def embedded_block(self, block: BlockNode, tag: Tag) -> BlockNode:
         base = TextStyle()
@@ -1070,6 +1334,29 @@ def import_html(html_bytes: bytes | str, title: str = DEFAULT_TITLE) -> DDoocsDo
     page = _model(PageSetup, _meta_json(soup, "ddoocs-page-setup")) or PageSetup()
     comments = [c for item in (_meta_json(soup, "ddoocs-comments") or [])
                 if (c := _model(CommentNode, item)) is not None]
+
+    # Inline external/embedded <style> rules for foreign HTML documents (CVs, reports, web docs).
+    if not own:
+        _inline_stylesheets(soup, page)
+        # Print-ready HTML often sets `@page { margin: 0 }` and puts visual margins on `.page { padding: ... }`.
+        if page.marginTopMm == 0 and page.marginBottomMm == 0 and page.marginLeftMm == 0 and page.marginRightMm == 0:
+            page_el = soup.select_one(".page")
+            pad_raw = _css(page_el).get("padding") if page_el is not None else None
+            if pad_raw:
+                pads = [_length_mm(p) for p in pad_raw.split()]
+                pads = [p for p in pads if p is not None]
+                if len(pads) == 1:
+                    page.marginTopMm = page.marginRightMm = page.marginBottomMm = page.marginLeftMm = pads[0]
+                elif len(pads) == 2:
+                    page.marginTopMm = page.marginBottomMm = pads[0]
+                    page.marginLeftMm = page.marginRightMm = pads[1]
+                elif len(pads) == 3:
+                    page.marginTopMm, page.marginLeftMm, page.marginBottomMm = pads[0], pads[1], pads[2]
+                    page.marginRightMm = pads[1]
+                elif len(pads) >= 4:
+                    page.marginTopMm, page.marginRightMm, page.marginBottomMm, page.marginLeftMm = pads[:4]
+            else:
+                page.marginTopMm, page.marginBottomMm, page.marginLeftMm, page.marginRightMm = 18.0, 15.0, 18.0, 18.0
 
     importer = _Importer(preserve_space=own)
     root = (soup.select_one("div.ddoocs-body") if own else None) or soup.body or soup
