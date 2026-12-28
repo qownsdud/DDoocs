@@ -1,0 +1,95 @@
+{
+  "name": "ddoocs-studio-desktop",
+  "version": "1.0.0",
+  "description": "DDoocs Studio — HTML, PDF, DOC, DOCX, HWP, HWPX 통합 문서 편집기",
+  "main": "main.cjs",
+  "author": "qownsdud",
+  "homepage": "https://github.com/qownsdud/DDoocs",
+  "desktopName": "ddoocs-studio",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dist:linux": "electron-builder --linux deb AppImage",
+    "dist:win": "electron-builder --win nsis",
+    "dist:mac": "electron-builder --mac dmg"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "com.qownsdud.ddoocs",
+    "productName": "DDoocs Studio",
+    "executableName": "ddoocs-studio",
+    "directories": {
+      "output": "release",
+      "buildResources": "assets"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "assets/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "../backend/dist/ddoocs-backend",
+        "to": "backend",
+        "filter": ["**/*"]
+      },
+      {
+        "from": "../java-bridge/build/ddoocs-bridge.jar",
+        "to": "java-bridge/ddoocs-bridge.jar"
+      },
+      {
+        "from": "../java-bridge/lib",
+        "to": "java-bridge/lib",
+        "filter": ["*.jar"]
+      },
+      {
+        "from": "../frontend/dist",
+        "to": "frontend/dist",
+        "filter": ["**/*"]
+      }
+    ],
+    "fileAssociations": [
+      { "ext": "hwpx", "name": "HWPX Document", "role": "Editor" },
+      { "ext": "hwp", "name": "HWP Document", "role": "Editor" },
+      { "ext": "docx", "name": "Word Document", "role": "Editor" },
+      { "ext": "doc", "name": "Word 97-2003 Document", "role": "Editor" },
+      { "ext": "pdf", "name": "PDF Document", "role": "Editor" },
+      { "ext": "html", "name": "HTML Document", "role": "Editor" }
+    ],
+    "linux": {
+      "target": [
+        { "target": "deb", "arch": ["x64"] },
+        { "target": "AppImage", "arch": ["x64"] }
+      ],
+      "category": "Office",
+      "syncDesktopName": true,
+      "icon": "assets/icon.png",
+      "maintainer": "qownsdud <https://github.com/qownsdud/DDoocs>",
+      "synopsis": "HTML, PDF, DOC, DOCX, HWP, HWPX 통합 문서 편집기",
+      "description": "MS Word, Google Docs, 한컴오피스 한글의 장점을 결합한 올인원 데스크톱 문서 편집기입니다.",
+      "desktop": {
+        "entry": {
+          "Name": "DDoocs Studio",
+          "Comment": "HTML, PDF, DOC, DOCX, HWP, HWPX 통합 문서 편집기",
+          "Categories": "Office;WordProcessor;",
+          "MimeType": "application/x-hwp;application/hwpx;application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/msword;application/pdf;text/html;"
+        }
+      }
+    },
+    "deb": {
+      "depends": ["libgtk-3-0", "libnotify4", "libnss3", "libxss1", "libxtst6", "xdg-utils", "libatspi2.0-0", "libuuid1", "libsecret-1-0"]
+    },
+    "win": {
+      "target": ["nsis"],
+      "icon": "assets/icon.png"
+    },
+    "mac": {
+      "target": ["dmg"],
+      "category": "public.app-category.productivity",
+      "icon": "assets/icon.png"
+    }
+  }
+}

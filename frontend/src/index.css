@@ -1,0 +1,300 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ---------------------------------- Theme --------------------------------- */
+
+:root {
+  --ddoocs-border: #94a3b8;
+  --ddoocs-muted: #64748b;
+  --ddoocs-soft: #f1f5f9;
+  --ddoocs-accent: #2563eb;
+  --ddoocs-scrollbar: #cbd5e1;
+  color-scheme: light;
+}
+
+.dark {
+  --ddoocs-border: #475569;
+  --ddoocs-muted: #94a3b8;
+  --ddoocs-soft: #0f172a;
+  --ddoocs-accent: #60a5fa;
+  --ddoocs-scrollbar: #475569;
+  color-scheme: dark;
+}
+
+.theme-sepia {
+  --ddoocs-border: #bfa97c;
+  --ddoocs-muted: #7a6552;
+  --ddoocs-soft: #f0e6cc;
+  --ddoocs-accent: #8a5a1f;
+  --ddoocs-scrollbar: #cdbb90;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family: "Noto Sans KR", "Malgun Gothic", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  background: #f1f5f9;
+}
+
+.dark body {
+  background: #0f172a;
+}
+
+.theme-sepia body {
+  background: #f4ecd8;
+  color: #43342a;
+}
+
+.shadow-xs {
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ddoocs-scrollbar) transparent;
+}
+
+/* --------------------------------- Editor --------------------------------- */
+
+.ddoocs-editor-content .ProseMirror {
+  outline: none;
+  font-family: "Noto Sans KR", "Malgun Gothic", sans-serif;
+  font-size: 11pt;
+  line-height: 1.6;
+  word-break: break-word;
+  caret-color: var(--ddoocs-accent);
+}
+
+.ddoocs-editor-content h1,
+.ddoocs-editor-content h2,
+.ddoocs-editor-content h3,
+.ddoocs-editor-content h4 {
+  font-weight: 700;
+  line-height: 1.4;
+}
+.ddoocs-editor-content h1 {
+  font-size: 20pt;
+}
+.ddoocs-editor-content h2 {
+  font-size: 16pt;
+}
+.ddoocs-editor-content h3 {
+  font-size: 13pt;
+}
+.ddoocs-editor-content h4 {
+  font-size: 12pt;
+}
+
+.ddoocs-editor-content ul {
+  list-style: disc;
+  padding-left: 1.5em;
+}
+.ddoocs-editor-content ol {
+  list-style: decimal;
+  padding-left: 1.5em;
+}
+.ddoocs-editor-content a {
+  color: var(--ddoocs-accent);
+  text-decoration: underline;
+}
+.ddoocs-editor-content hr {
+  border-top: 1px solid var(--ddoocs-border);
+  margin: 10pt 0;
+}
+
+/* Checklist */
+.ddoocs-editor-content ul[data-type="taskList"] {
+  list-style: none;
+  padding-left: 0.25em;
+}
+.ddoocs-editor-content ul[data-type="taskList"] li {
+  display: flex;
+  gap: 0.5em;
+  align-items: flex-start;
+}
+.ddoocs-editor-content ul[data-type="taskList"] li > label {
+  flex: none;
+  user-select: none;
+}
+.ddoocs-editor-content ul[data-type="taskList"] li > div {
+  flex: 1;
+  min-width: 0;
+}
+.ddoocs-editor-content ul[data-type="taskList"] li[data-checked="true"] > div {
+  color: var(--ddoocs-muted);
+  text-decoration: line-through;
+}
+
+/* Table */
+.ddoocs-editor-content .tableWrapper {
+  overflow-x: auto;
+  margin: 6pt 0;
+}
+.ddoocs-editor-content table {
+  border-collapse: collapse;
+  table-layout: fixed;
+  width: 100%;
+}
+.ddoocs-editor-content td,
+.ddoocs-editor-content th {
+  position: relative;
+  box-sizing: border-box;
+  min-width: 1em;
+  border: 0.5pt solid var(--ddoocs-border);
+  vertical-align: middle;
+}
+.ddoocs-editor-content th {
+  background-color: var(--ddoocs-soft);
+  font-weight: 700;
+}
+.ddoocs-editor-content .selectedCell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  background: rgba(37, 99, 235, 0.22);
+  pointer-events: none;
+}
+.ddoocs-editor-content .column-resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: -1px;
+  right: -2px;
+  width: 4px;
+  background: var(--ddoocs-accent);
+  pointer-events: none;
+}
+.ddoocs-editor-content .resize-cursor {
+  cursor: col-resize;
+}
+
+/* Quote and code */
+.ddoocs-editor-content blockquote {
+  border-left: 4px solid var(--ddoocs-border);
+  padding-left: 12px;
+  margin: 8pt 0;
+  color: var(--ddoocs-muted);
+}
+.ddoocs-editor-content code {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 0.9em;
+  background: var(--ddoocs-soft);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+.ddoocs-editor-content pre {
+  background: #0f172a;
+  color: #e2e8f0;
+  border-radius: 6px;
+  padding: 10px 12px;
+  margin: 6pt 0;
+  white-space: pre-wrap;
+}
+.ddoocs-editor-content pre code {
+  background: none;
+  padding: 0;
+}
+
+/* Callout: the box colours are light in every theme, so the text stays dark. */
+.ddoocs-editor-content div[data-callout] {
+  color: #1f2937;
+}
+.ddoocs-editor-content span[data-chip-type] {
+  font-size: 0.9em;
+  white-space: nowrap;
+}
+
+/* Comments, tracked changes, page break */
+.ddoocs-editor-content span[data-comment-id] {
+  background-color: rgba(251, 191, 36, 0.35);
+  border-bottom: 2px solid #f59e0b;
+}
+.ddoocs-editor-content ins[data-change-id] {
+  color: #15803d;
+  text-decoration: underline;
+}
+.ddoocs-editor-content del[data-change-id] {
+  color: #dc2626;
+  text-decoration: line-through;
+}
+.ddoocs-editor-content [data-ddoocs-page-break] {
+  break-after: page;
+}
+.ddoocs-editor-content .ProseMirror-selectednode[data-ddoocs-page-break] {
+  outline: 2px solid var(--ddoocs-accent);
+}
+
+.ddoocs-editor-content p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  color: var(--ddoocs-muted);
+  opacity: 0.7;
+  pointer-events: none;
+}
+
+/* ---------------------------------- Print --------------------------------- */
+
+@media print {
+  .print\:hidden,
+  header,
+  nav,
+  aside,
+  footer {
+    display: none !important;
+  }
+
+  html,
+  body,
+  #root,
+  .ddoocs-app,
+  .ddoocs-app div:not(.ddoocs-editor-content *) {
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+  }
+
+  body {
+    background: #fff !important;
+    color: #000 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .ddoocs-app {
+    display: block !important;
+  }
+
+  /* Page margins come from `@page`; header, footer and overlays are left out. */
+  .ddoocs-canvas .print\:\!static {
+    padding: 0 !important;
+    width: 100% !important;
+  }
+  .ddoocs-canvas .print\:\!static > .absolute {
+    display: none !important;
+  }
+
+  .ddoocs-editor-content [data-ddoocs-page-break] {
+    visibility: hidden;
+    height: 0;
+    margin: 0 !important;
+    border: 0 !important;
+  }
+  .ddoocs-editor-content tr,
+  .ddoocs-editor-content img {
+    break-inside: avoid;
+  }
+  .ddoocs-editor-content .selectedCell::after,
+  .ddoocs-editor-content .column-resize-handle,
+  .ddoocs-editor-content p.is-editor-empty::before {
+    display: none !important;
+  }
+}

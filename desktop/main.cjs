@@ -1,0 +1,273 @@
+const { app, BrowserWindow, dialog, ipcMain, shell } = require("electron");
+const crypto = require("crypto");
+const fs = require("fs");
+const http = require("http");
+const net = require("net");
+const path = require("path");
+const { spawn } = require("child_process");
+
+const SUPPORTED_EXTENSIONS = ["hwpx", "hwp", "docx", "doc", "pdf", "html", "htm"];
+const AUTH_TOKEN = crypto.randomBytes(24).toString("hex");
+
+let mainWindow = null;
+let backendProcess = null;
+let pendingOpenFiles = [];
+
+function extractFileArgs(argv) {
+  return argv
+    .slice(app.isPackaged ? 1 : 2)
+    .filter((arg) => !arg.startsWith("-"))
+    .filter((arg) => {
+      const ext = path.extname(arg).toLowerCase().replace(/^\./, "");
+      return SUPPORTED_EXTENSIONS.includes(ext) && fs.existsSync(arg);
+    });
+}
+
+function findFreePort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      server.close(() => resolve(addr.port));
+    });
+  });
+}
+
+function waitForServer(port, timeoutMs = 20000) {
+  const start = Date.now();
+  return new Promise((resolve, reject) => {
+    const ping = () => {
+      const req = http.get(`http://127.0.0.1:${port}/api/health`, (res) => {
+        res.resume();
+        if (res.statusCode === 200) {
+          resolve();
+        } else {
+          retry();
+        }
+      });
+      req.on("error", retry);
+      req.setTimeout(1000, () => {
+        req.destroy();
+        retry();
+      });
+    };
+    const retry = () => {
+      if (Date.now() - start > timeoutMs) {
+        reject(new Error("DDoocs backend server did not start in time."));
+        return;
+      }
+      setTimeout(ping, 150);
+    };
+    ping();
+  });
+}
+
+function resolvePaths() {
+  if (app.isPackaged) {
+    const res = process.resourcesPath;
+    const binName = process.platform === "win32" ? "ddoocs-backend.exe" : "ddoocs-backend";
+    return {
+      backendBin: path.join(res, "backend", binName),
+      backendArgsPrefix: [],
+      javaBridgeDir: path.join(res, "java-bridge"),
+      frontendDist: path.join(res, "frontend", "dist"),
+      iconPath: path.join(__dirname, "assets", "icon.png"),
+    };
+  }
+  const root = path.resolve(__dirname, "..");
+  const venvPython =
+    process.platform === "win32"
+      ? path.join(root, "backend", ".venv", "Scripts", "python.exe")
+      : path.join(root, "backend", ".venv", "bin", "python");
+  return {
+    backendBin: venvPython,
+    backendArgsPrefix: [path.join(root, "backend", "run_server.py")],
+    javaBridgeDir: path.join(root, "java-bridge"),
+    frontendDist: path.join(root, "frontend", "dist"),
+    iconPath: path.join(__dirname, "assets", "icon.png"),
+  };
+}
+
+function startBackend(port) {
+  const paths = resolvePaths();
+  const dataDir = path.join(app.getPath("documents"), "DDoocs");
+  fs.mkdirSync(dataDir, { recursive: true });
+
+  if (app.isPackaged && process.platform !== "win32") {
+    try {
+      fs.chmodSync(paths.backendBin, 0o755);
+    } catch {
+      // Ignore if read-only filesystem (e.g. AppImage squashfs already has +x).
+    }
+  }
+
+  const args = [
+    ...paths.backendArgsPrefix,
+    "--host",
+    "127.0.0.1",
+    "--port",
+    String(port),
+    "--data-dir",
+    dataDir,
+    "--java-bridge-dir",
+    paths.javaBridgeDir,
+    "--frontend-dist",
+    paths.frontendDist,
+    "--desktop-mode",
+  ];
+
+  backendProcess = spawn(paths.backendBin, args, {
+    env: {
+      ...process.env,
+      DDOOCS_AUTH_TOKEN: AUTH_TOKEN,
+      DDOOCS_DESKTOP_MODE: "1",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  backendProcess.stderr.on("data", (chunk) => {
+    process.stderr.write(`[backend] ${chunk}`);
+  });
+  backendProcess.on("exit", (code) => {
+    if (code && code !== 0) {
+      process.stderr.write(`[backend] exited with code ${code}\n`);
+    }
+    backendProcess = null;
+  });
+}
+
+function stopBackend() {
+  if (!backendProcess) return;
+  try {
+    backendProcess.kill("SIGTERM");
+  } catch {
+    // Already exited.
+  }
+  backendProcess = null;
+}
+
+function sendFileToWindow(filePath) {
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
+    mainWindow.webContents.send("ddoocs:open-file", filePath);
+  } else {
+    pendingOpenFiles.push(filePath);
+  }
+}
+
+function createWindow(port) {
+  const { iconPath } = resolvePaths();
+  mainWindow = new BrowserWindow({
+    width: 1400,
+    height: 900,
+    minWidth: 960,
+    minHeight: 620,
+    title: "DDoocs Studio",
+    icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    backgroundColor: "#f8fafc",
+    autoHideMenuBar: true,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      additionalArguments: [`--ddoocs-token=${AUTH_TOKEN}`],
+    },
+  });
+
+  mainWindow.once("ready-to-show", () => {
+    mainWindow.show();
+    for (const filePath of pendingOpenFiles.splice(0)) {
+      sendFileToWindow(filePath);
+    }
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url) && !url.startsWith(`http://127.0.0.1:${port}`)) {
+      shell.openExternal(url);
+      return { action: "deny" };
+    }
+    return { action: "allow" };
+  });
+
+  mainWindow.on("closed", () => {
+    mainWindow = null;
+  });
+
+  mainWindow.loadURL(`http://127.0.0.1:${port}/`);
+}
+
+// Single-instance lock so double-clicking another document reuses the running app.
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on("second-instance", (_event, argv) => {
+    const files = extractFileArgs(argv);
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+    for (const f of files) sendFileToWindow(f);
+  });
+
+  app.on("open-file", (event, filePath) => {
+    event.preventDefault();
+    sendFileToWindow(filePath);
+  });
+
+  ipcMain.handle("ddoocs:open-file-dialog", async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: "문서 열기",
+      properties: ["openFile", "multiSelections"],
+      filters: [
+        { name: "지원 문서 (HWP, HWPX, DOCX, DOC, PDF, HTML)", extensions: SUPPORTED_EXTENSIONS },
+        { name: "한글 문서 (HWP, HWPX)", extensions: ["hwpx", "hwp"] },
+        { name: "Word 문서 (DOCX, DOC)", extensions: ["docx", "doc"] },
+        { name: "PDF 문서", extensions: ["pdf"] },
+        { name: "HTML 문서", extensions: ["html", "htm"] },
+        { name: "모든 파일", extensions: ["*"] },
+      ],
+    });
+    return result.canceled ? [] : result.filePaths;
+  });
+
+  ipcMain.handle("ddoocs:save-file-dialog", async (_event, defaultName, format) => {
+    const ext = format === "htm" ? "html" : format || "hwpx";
+    const safeTitle = String(defaultName || "제목 없는 문서").replace(/[\\/:*?"<>|]/g, "_");
+    const defaultPath = path.join(
+      app.getPath("documents"),
+      safeTitle.toLowerCase().endsWith(`.${ext}`) ? safeTitle : `${safeTitle}.${ext}`,
+    );
+    const result = await dialog.showSaveDialog(mainWindow, {
+      title: "다른 이름으로 저장",
+      defaultPath,
+      filters: [
+        { name: `${ext.toUpperCase()} 문서`, extensions: [ext] },
+        { name: "지원 문서", extensions: SUPPORTED_EXTENSIONS },
+      ],
+    });
+    return result.canceled ? null : result.filePath;
+  });
+
+  app.whenReady().then(async () => {
+    pendingOpenFiles = extractFileArgs(process.argv);
+    try {
+      const port = await findFreePort();
+      startBackend(port);
+      await waitForServer(port);
+      createWindow(port);
+    } catch (err) {
+      dialog.showErrorBox("DDoocs Studio 시작 실패", err.message || String(err));
+      stopBackend();
+      app.quit();
+    }
+  });
+
+  app.on("before-quit", stopBackend);
+  app.on("window-all-closed", () => {
+    stopBackend();
+    if (process.platform !== "darwin") app.quit();
+  });
+}
