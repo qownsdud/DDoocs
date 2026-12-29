@@ -3,7 +3,7 @@ if (process.platform === "linux") {
   process.env.GTK_USE_PORTAL = "1";
 }
 
-const { app, BrowserWindow, dialog, ipcMain, shell } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, Menu, shell } = require("electron");
 const crypto = require("crypto");
 const fs = require("fs");
 const http = require("http");
@@ -180,7 +180,6 @@ function createWindow(port) {
     title: "DDoocs Studio",
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
     backgroundColor: "#f8fafc",
-    autoHideMenuBar: true,
     show: false,
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
@@ -189,6 +188,11 @@ function createWindow(port) {
       additionalArguments: [`--ddoocs-token=${AUTH_TOKEN}`],
     },
   });
+
+  if (process.platform !== "darwin") {
+    mainWindow.removeMenu();
+    mainWindow.setMenuBarVisibility(false);
+  }
 
   mainWindow.once("ready-to-show", () => {
     mainWindow.show();
@@ -271,6 +275,7 @@ if (!gotLock) {
   });
 
   app.whenReady().then(async () => {
+    if (process.platform !== "darwin") Menu.setApplicationMenu(null);
     pendingOpenFiles = extractFileArgs(process.argv);
     try {
       const port = await findFreePort();
