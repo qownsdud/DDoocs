@@ -173,6 +173,22 @@ export default function PageCanvas({ editor, onPageMetrics, children }: PageCanv
     reportRef.current(metrics.current, metrics.total);
   }, [metrics]);
 
+  const scrollRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const onJump = (event: Event) => {
+      const scroller = scrollRef.current;
+      const sheet = sheetRef.current;
+      if (!scroller || !sheet) return;
+      const page = Math.min(metrics.total, Math.max(1, (event as CustomEvent<number>).detail));
+      // Pageless and column layouts have no separate sheets, so a page is one content height.
+      const offset = (page - 1) * (separated ? pageStride : contentHeight) * scale;
+      const sheetTop = sheet.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+      scroller.scrollTo({ top: Math.max(0, sheetTop + offset - PAGE_GAP / 2), behavior: "smooth" });
+    };
+    window.addEventListener("ddoocs:jump-page", onJump);
+    return () => window.removeEventListener("ddoocs:jump-page", onJump);
+  }, [metrics.total, separated, pageStride, contentHeight, scale]);
+
   const focusEnd = (event: MouseEvent<HTMLDivElement>) => {
     if (event.target !== event.currentTarget || event.button !== 0 || !editor?.isEditable) return;
     // The wrapper's padding is the page margin; clicks there must not move the cursor.
@@ -208,7 +224,7 @@ export default function PageCanvas({ editor, onPageMetrics, children }: PageCanv
   const cropOffset = { top: top - CROP_GAP, bottom: bottom - CROP_GAP, left: left - CROP_GAP, right: right - CROP_GAP };
 
   return (
-    <div className="relative min-h-0 min-w-0 flex-1 overflow-auto bg-[#e5e7eb] dark:bg-[#111827] [.theme-sepia_&]:bg-[#e9e0cf] print:!overflow-visible print:!bg-white">
+    <div ref={scrollRef} className="relative min-h-0 min-w-0 flex-1 overflow-auto bg-[#e5e7eb] dark:bg-[#111827] [.theme-sepia_&]:bg-[#e9e0cf] print:!overflow-visible print:!bg-white">
       <div className={`${paged ? "w-max min-w-full p-8" : "w-full p-4"} print:!w-full print:!min-w-0 print:!p-0`}>
         <div className="relative mx-auto print:!h-auto print:!w-auto print:!max-w-none" style={frameStyle}>
           <div

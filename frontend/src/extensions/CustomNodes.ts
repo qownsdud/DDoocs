@@ -1,5 +1,5 @@
 import { Mark, Node, mergeAttributes } from "@tiptap/core";
-import { TextSelection } from "@tiptap/pm/state";
+import { NodeSelection, TextSelection } from "@tiptap/pm/state";
 import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from "@tiptap/react";
 import katex from "katex";
 import "katex/dist/katex.min.css";
@@ -39,7 +39,7 @@ const PX_PER_MM = 96 / 25.4;
 const MIN_IMAGE_MM = 10;
 const HANDLE_SIDES = ["left", "right"] as const;
 
-function ImageView({ node, updateAttributes, selected, editor }: NodeViewProps) {
+function ImageView({ node, updateAttributes, selected, editor, getPos }: NodeViewProps) {
   const { src, alt, caption, widthMm, heightMm, align } = node.attrs;
   const imgRef = useRef<HTMLImageElement>(null);
   const drag = useRef<{ x: number; width: number; zoom: number; sign: number } | null>(null);
@@ -128,6 +128,13 @@ function ImageView({ node, updateAttributes, selected, editor }: NodeViewProps) 
           src,
           alt: alt ?? "",
           "data-drag-handle": true,
+          onDoubleClick: () => {
+            const pos = getPos();
+            if (!editor.isEditable || typeof pos !== "number") return;
+            const { state, view } = editor;
+            view.dispatch(state.tr.setSelection(NodeSelection.create(state.doc, pos)));
+            view.dom.dispatchEvent(new CustomEvent("ddoocs:edit-image", { bubbles: true }));
+          },
           style: {
             display: "block",
             maxWidth: "100%",

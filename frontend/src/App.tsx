@@ -11,10 +11,12 @@ import Underline from "@tiptap/extension-underline";
 import { AllSelection, Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { CellSelection, isInTable, selectedRect } from "@tiptap/pm/tables";
 import type { EditorView } from "@tiptap/pm/view";
+import { liftListItem, sinkListItem } from "@tiptap/pm/schema-list";
 import { useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { documentToTiptap, tiptapToDocument } from "./ast/converter";
+import ContextMenu, { safeHref } from "./components/ContextMenu";
 import LeftSidebar from "./components/LeftSidebar";
 import { LobbyScreen } from "./components/LobbyScreen";
 import MenuBar from "./components/MenuBar";
@@ -50,9 +52,10 @@ import { FontStyle } from "./extensions/FontStyle";
 import { Pagination } from "./extensions/Pagination";
 import { ParagraphStyle } from "./extensions/ParagraphStyle";
 import { isDesktopMode, useEditorStore } from "./store/useEditorStore";
-import { FORMAT_LABELS, type DDoocsDocument, type DocumentFormat } from "./types/document";
+import { DEFAULT_TEXT_STYLE, FORMAT_LABELS, type DDoocsDocument, type DocumentFormat } from "./types/document";
 
 const DEBOUNCE_MS = 150;
+const INDENT_STEP_PT = 10;
 const LINE_HEIGHT_STEP = 5;
 const AUTHOR = "사용자";
 const PLACEHOLDER = "'/'를 입력해 표·이미지·수식을 빠르게 삽입하거나 바로 작성을 시작하세요...";
@@ -284,6 +287,73 @@ function printInFrame(html: string): void {
   document.body.appendChild(frame);
 }
 
+/** Reads image files as data URLs and inserts them at `pos`, or over the selection. */
+function insertImageFiles(
+  editor: CoreEditor,
+  files: File[],
+  pos: number | undefined,
+  isSameDocument: () => boolean,
+  onError: () => void,
+): Promise<void> {
+  const reads = files.map(
+    (file) =>
+      new Promise<{ type: string; attrs: { src: string; alt: string } }>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () =>
+          resolve({ type: "resizableImage", attrs: { src: String(reader.result), alt: file.name } });
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(file);
+      }),
+  );
+  return Promise.all(reads).then((nodes) => {
+    // A document switch during the read must not receive the images.
+    if (editor.isDestroyed || !editor.isEditable || !isSameDocument()) return;
+    const chain = editor.chain().focus();
+    if (pos === undefined) chain.insertContent(nodes).run();
+    else chain.insertContentAt(Math.min(pos, editor.state.doc.content.size), nodes).run();
+  }, onError);
+}
+
+/** Tab / Shift+Tab inside the body. Returns false to keep the default (table cell movement). */
+function handleTab(view: EditorView, event: KeyboardEvent): boolean {
+  if (event.key !== "Tab" || event.ctrlKey || event.metaKey || event.altKey) return false;
+  if (view.composing || event.isComposing) return false;
+  const { state } = view;
+  if (isInTable(state)) return false;
+  const { $from, empty, from, to } = state.selection;
+
+  for (let depth = $from.depth; depth > 0; depth -= 1) {
+    const { type } = $from.node(depth);
+    if (type.name !== "listItem" && type.name !== "taskItem") continue;
+    const command = event.shiftKey ? liftListItem(type) : sinkListItem(type);
+    command(state, view.dispatch);
+    return true;
+  }
+
+  if (!$from.parent.isTextblock) return false;
+  if ($from.parent.type.spec.code) {
+    if (!event.shiftKey) view.dispatch(state.tr.insertText("  ").scrollIntoView());
+    return true;
+  }
+
+  if (empty && !event.shiftKey && $from.parentOffset > 0) {
+    view.dispatch(state.tr.insertText("\t").scrollIntoView());
+    return true;
+  }
+
+  const delta = event.shiftKey ? -INDENT_STEP_PT : INDENT_STEP_PT;
+  const tr = state.tr;
+  state.doc.nodesBetween(from, to, (node, pos) => {
+    if (node.type.name !== "paragraph" && node.type.name !== "heading") return true;
+    const left: number = node.attrs.indentLeftPt ?? 0;
+    const next = Math.max(0, left + delta);
+    if (next !== left) tr.setNodeMarkup(pos, undefined, { ...node.attrs, indentLeftPt: next });
+    return false;
+  });
+  if (tr.docChanged) view.dispatch(tr.scrollIntoView());
+  return true;
+}
+
 /* ----------------------------------- App ---------------------------------- */
 
 export default function App() {
@@ -297,9 +367,13 @@ export default function App() {
   const [pageMetrics, setPageMetrics] = useState({ current: 1, total: 1 });
   const [f5Level, setF5Level] = useState(0);
   const [dragging, setDragging] = useState(false);
+  const [closingUnsaved, setClosingUnsaved] = useState(false);
+  const [savingBeforeClose, setSavingBeforeClose] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const modalRef = useRef(activeModal);
   modalRef.current = activeModal;
+  const closingRef = useRef(closingUnsaved);
+  closingRef.current = closingUnsaved;
 
   /** Which tab and which `blocks` array the editor currently shows. */
   const loadedRef = useRef<{ tabId: string; blocks: unknown } | null>(null);
@@ -356,15 +430,60 @@ export default function App() {
     [],
   );
 
+  const editorRef = useRef<CoreEditor | null>(null);
+
   const editor = useEditor({
     extensions,
-    onUpdate: ({ editor: current }) => {
+    editorProps: {
+      handleKeyDown: handleTab,
+      handlePaste: (_view, event) => {
+        const current = editorRef.current;
+        if (!current || storeRef.current.editorMode === "view") return false;
+        // Office/Excel puts both HTML/text and a screenshot image on the clipboard; prefer structured content.
+        const htmlText = event.clipboardData?.getData("text/html") ?? "";
+        const plainText = event.clipboardData?.getData("text/plain") ?? "";
+        if (htmlText.trim() || plainText.trim()) return false;
+        const files = Array.from(event.clipboardData?.items ?? [])
+          .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+          .map((item) => item.getAsFile())
+          .filter((file): file is File => file !== null);
+        if (!files.length) return false;
+        event.preventDefault();
+        const tabId = loadedRef.current?.tabId;
+        void insertImageFiles(
+          current,
+          files,
+          undefined,
+          () => loadedRef.current?.tabId === tabId,
+          () => storeRef.current.showToast("이미지를 읽을 수 없습니다.", "error"),
+        );
+        return true;
+      },
+      handleClick: (_view, _pos, event) => {
+        if (event.button !== 0) return false;
+        if (!(event.ctrlKey || event.metaKey || storeRef.current.editorMode === "view")) return false;
+        const anchor = event.target instanceof Element ? event.target.closest("a[href]") : null;
+        const url = safeHref(anchor?.getAttribute("href"));
+        if (!url) return false;
+        window.open(url, "_blank", "noopener,noreferrer");
+        return true;
+      },
+      handleDOMEvents: {
+        // Links never navigate the app itself; `handleClick` opens them.
+        click: (_view, event) => {
+          if (event.target instanceof Element && event.target.closest("a[href]")) event.preventDefault();
+          return false;
+        },
+      },
+    },
+    onUpdate:({ editor: current }) => {
       const tabId = loadedRef.current?.tabId;
       if (!tabId) return;
       cancelPending();
       pendingRef.current = { editor: current, tabId, timer: setTimeout(flush, DEBOUNCE_MS) };
     },
   });
+  editorRef.current = editor;
 
   /* ------------------------------ Synchronization --------------------------- */
 
@@ -406,9 +525,26 @@ export default function App() {
   }, [editor, activeView, activeTab.id, activeTab.doc, flush, cancelPending]);
 
   useEffect(() => {
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      // `storeRef` is not re-rendered yet, so a just-flushed edit counts as dirty on its own.
+      const flushed = flush();
+      if (isDesktopMode() || !(flushed || storeRef.current.tabs.some((t) => t.dirty))) return;
+      event.preventDefault();
+      event.returnValue = "";
+    };
     // Capture phase: runs before the store's own `beforeunload` persistence.
-    window.addEventListener("beforeunload", flush, true);
-    return () => window.removeEventListener("beforeunload", flush, true);
+    window.addEventListener("beforeunload", onBeforeUnload, true);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload, true);
+  }, [flush]);
+
+  useEffect(() => {
+    const bridge = window.ddoocsDesktop;
+    if (!bridge?.onRequestClose) return;
+    return bridge.onRequestClose(() => {
+      const flushed = flush();
+      if (flushed || storeRef.current.tabs.some((t) => t.dirty)) setClosingUnsaved(true);
+      else bridge.confirmClose?.();
+    });
   }, [flush]);
 
   useEffect(() => {
@@ -534,6 +670,45 @@ export default function App() {
     [editor],
   );
 
+  /* ------------------------------ Unsaved close ----------------------------- */
+
+  const discardAndClose = () => {
+    setClosingUnsaved(false);
+    window.ddoocsDesktop?.confirmClose?.();
+  };
+
+  const saveAndClose = async () => {
+    setSavingBeforeClose(true);
+    try {
+      const { tabs, saveDesktopPath, saveNativeFile } = storeRef.current;
+      for (const tab of tabs.filter((t) => t.dirty)) {
+        const path = tab.workspacePath;
+        if (path && /^([A-Za-z]:\\|\/)/.test(path)) {
+          await saveDesktopPath(path, formatOfName(path) ?? tab.currentFormat, tab.id);
+        } else if (!(await saveNativeFile(tab.currentFormat, tab.doc.metadata.title, tab.id))) {
+          return;
+        }
+      }
+      discardAndClose();
+    } catch {
+      // The store already shows an error toast; the dialog stays open for a retry.
+    } finally {
+      setSavingBeforeClose(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!closingUnsaved) return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!savingBeforeClose) setClosingUnsaved(false);
+    };
+    window.addEventListener("keydown", onEscape, true);
+    return () => window.removeEventListener("keydown", onEscape, true);
+  }, [closingUnsaved, savingBeforeClose]);
+
   /* ---------------------------- Keyboard and events ------------------------- */
 
   useEffect(() => {
@@ -541,12 +716,65 @@ export default function App() {
       const mod = event.ctrlKey || event.metaKey;
       let action: (() => void) | undefined;
 
+      const editable = !!editor && storeRef.current.editorMode !== "view";
+      const openFind = () => {
+        let query: string | undefined;
+        if (editor && !editor.state.selection.empty) {
+          const { from, to } = editor.state.selection;
+          const text = editor.state.doc.textBetween(from, to, "\n");
+          if (text && text.length <= 100 && !text.includes("\n")) query = text;
+        }
+        storeRef.current.setRightSidebarTab("find");
+        // The panel may not be mounted yet.
+        setTimeout(() => window.dispatchEvent(new CustomEvent("ddoocs:find", { detail: { query } })), 0);
+      };
+
       if (mod && !event.altKey) {
         const current = storeRef.current;
         if (event.shiftKey) {
+          const align = (value: "left" | "center" | "right" | "justify") =>
+            editable ? () => editor.commands.setParagraphAlign(value) : undefined;
           if (event.code === "KeyS") action = () => openModal("save");
+          // Only with the body focused, so inputs keep their own plain paste.
+          if (event.code === "KeyV" && editable && editor.view.hasFocus()) {
+            action = () => {
+              navigator.clipboard.readText().then(
+                (text) => {
+                  if (text && !editor.isDestroyed) editor.view.pasteText(text);
+                },
+                () => storeRef.current.showToast("클립보드를 읽을 수 없습니다. Ctrl+V를 사용하세요.", "error"),
+              );
+            };
+          }
+          if (event.code === "KeyL") action = align("left");
+          if (event.code === "KeyE") action = align("center");
+          if (event.code === "KeyR") action = align("right");
+          if (event.code === "KeyJ") action = align("justify");
         } else {
-          const shortcuts: Record<string, () => void> = {
+          const stepFontSize = (delta: number) =>
+            editable
+              ? () => {
+                  const size: number =
+                    editor.getAttributes("textStyle").fontSizePt ?? DEFAULT_TEXT_STYLE.fontSizePt;
+                  editor.commands.setFontSizePt(Math.max(1, size + delta));
+                }
+              : undefined;
+          const closeActiveTab = () => {
+            if (current.activeView !== "editor") return;
+            const flushed = flush();
+            const tab = current.activeTab;
+            const dirty = tab.dirty || flushed?.tabId === tab.id;
+            const title = tab.doc.metadata.title || "제목 없는 문서";
+            if (dirty && !window.confirm(`'${title}' 문서에 저장하지 않은 변경 사항이 있습니다. 닫을까요?`)) return;
+            current.closeTab(tab.id);
+          };
+          const shortcuts: Record<string, (() => void) | undefined> = {
+            BracketRight: stepFontSize(1),
+            BracketLeft: stepFontSize(-1),
+            KeyW: closeActiveTab,
+            F10: () => {
+              if (current.editorMode !== "view") openModal("symbol");
+            },
             KeyS: save,
             KeyO: openFile,
             KeyN: () => {
@@ -554,8 +782,8 @@ export default function App() {
               current.createNewTab();
             },
             KeyP: print,
-            KeyF: () => current.setRightSidebarTab("find"),
-            KeyH: () => current.setRightSidebarTab("find"),
+            KeyF: openFind,
+            KeyH: openFind,
             KeyK: () => {
               if (current.editorMode !== "view") openModal("link");
             },
@@ -568,6 +796,8 @@ export default function App() {
           };
           action = shortcuts[event.code];
         }
+      } else if (mod && event.altKey && !event.shiftKey && event.code === "KeyM" && editable) {
+        action = () => openModal("comment");
       } else if (!mod && event.altKey && event.shiftKey && editor?.isEditable) {
         if (event.code === "KeyA") action = () => editor.commands.adjustLineHeightPct(LINE_HEIGHT_STEP);
         if (event.code === "KeyZ") action = () => editor.commands.adjustLineHeightPct(-LINE_HEIGHT_STEP);
@@ -577,7 +807,7 @@ export default function App() {
       event.preventDefault();
       event.stopPropagation();
       // An open dialog only swallows the browser's own shortcut.
-      if (!modalRef.current) action();
+      if (!modalRef.current && !closingRef.current) action();
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
@@ -673,9 +903,25 @@ export default function App() {
       event.stopPropagation();
       setDragging(false);
       const files = Array.from(event.dataTransfer?.files ?? []);
-      const documents = files.filter((file) => formatOfName(file.name));
-      if (!documents.length) {
-        storeRef.current.showToast("지원하지 않는 파일 형식입니다.", "error");
+      const { activeView: view, editorMode: mode, showToast } = storeRef.current;
+      const images =
+        view === "editor" && mode !== "view" ? files.filter((file) => file.type.startsWith("image/")) : [];
+      const documents = files.filter((file) => !images.includes(file) && formatOfName(file.name));
+      if (!documents.length && !images.length) {
+        showToast("지원하지 않는 파일 형식입니다.", "error");
+        return;
+      }
+      if (editor && images.length) {
+        const pos = editor.view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos;
+        const tabId = loadedRef.current?.tabId;
+        // Documents open only after the images are in, so the tab cannot change in between.
+        void insertImageFiles(
+          editor,
+          images,
+          pos,
+          () => loadedRef.current?.tabId === tabId,
+          () => showToast("이미지를 읽을 수 없습니다.", "error"),
+        ).then(() => documents.forEach(importDocument));
         return;
       }
       documents.forEach(importDocument);
@@ -691,7 +937,13 @@ export default function App() {
     ] as const;
     listeners.forEach(([type, listener]) => window.addEventListener(type, listener, true));
     return () => listeners.forEach(([type, listener]) => window.removeEventListener(type, listener, true));
-  }, [importDocument]);
+  }, [editor, importDocument]);
+
+  useEffect(() => {
+    const onEditImage = () => openModal("image");
+    window.addEventListener("ddoocs:edit-image", onEditImage);
+    return () => window.removeEventListener("ddoocs:edit-image", onEditImage);
+  }, [openModal]);
 
   /* ----------------------------------- Layout ------------------------------- */
 
@@ -723,12 +975,65 @@ export default function App() {
     </div>
   );
 
+  const closeButton = "rounded-md px-3 py-1.5 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50";
+  const closeConfirmEl = closingUnsaved && (
+    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-900/50 p-4 print:hidden">
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="ddoocs-unsaved-title"
+        className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 text-slate-800 shadow-2xl dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 [.theme-sepia_&]:border-[#d8c9a8] [.theme-sepia_&]:bg-[#f4ecd8] [.theme-sepia_&]:text-[#43342a]"
+      >
+        <h2 id="ddoocs-unsaved-title" className="text-base font-semibold">
+          저장하지 않은 변경 사항이 있습니다
+        </h2>
+        <ul className="mt-3 max-h-48 space-y-1 overflow-y-auto text-sm">
+          {store.tabs
+            .filter((tab) => tab.dirty)
+            .map((tab) => (
+              <li key={tab.id} className="break-words">
+                • {tab.doc.metadata.title || "제목 없는 문서"}
+              </li>
+            ))}
+        </ul>
+        <div className="mt-5 flex flex-wrap justify-end gap-2">
+          <button
+            type="button"
+            autoFocus
+            disabled={savingBeforeClose}
+            onClick={() => setClosingUnsaved(false)}
+            className={`${closeButton} border border-slate-300 hover:bg-slate-100 dark:border-slate-600 dark:hover:bg-slate-700 [.theme-sepia_&]:border-[#c9b78f] [.theme-sepia_&]:hover:bg-[#e9e0cf]`}
+          >
+            취소
+          </button>
+          <button
+            type="button"
+            disabled={savingBeforeClose}
+            onClick={discardAndClose}
+            className={`${closeButton} bg-red-600 text-white hover:bg-red-700`}
+          >
+            저장하지 않고 종료
+          </button>
+          <button
+            type="button"
+            disabled={savingBeforeClose}
+            onClick={() => void saveAndClose()}
+            className={`${closeButton} bg-blue-600 text-white hover:bg-blue-700`}
+          >
+            저장 후 종료
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
   if (activeView === "lobby" || !store.tabs.length) {
     return (
       <>
         <LobbyScreen onOpenFile={openFile} />
         <input ref={fileRef} type="file" accept={ACCEPT} className="hidden" onChange={onFileChosen} />
         {dropOverlayEl}
+        {closeConfirmEl}
         {toastEl}
       </>
     );
@@ -783,17 +1088,30 @@ export default function App() {
               onAddComment={() => openModal("comment")}
               onEditLink={() => openModal("link")}
             />
+            <ContextMenu
+              editor={editor}
+              onOpenModal={openModal}
+              onApplyBorderPreset={applyBorder}
+              onAddComment={() => openModal("comment")}
+            />
           </PageCanvas>
         </main>
         <RightSidebar editor={editor} />
       </div>
 
-      <StatusBar editor={editor} currentPage={pageMetrics.current} totalPages={pageMetrics.total} f5Level={f5Level} />
+      <StatusBar
+        editor={editor}
+        currentPage={pageMetrics.current}
+        totalPages={pageMetrics.total}
+        f5Level={f5Level}
+        onOpenWordCount={() => openModal("wordCount")}
+      />
 
       <Modals activeModal={activeModal} onClose={closeModal} editor={editor} initialMath={initialMath} />
 
       <input ref={fileRef} type="file" accept={ACCEPT} className="hidden" onChange={onFileChosen} />
       {dropOverlayEl}
+      {closeConfirmEl}
       {toastEl}
     </div>
   );

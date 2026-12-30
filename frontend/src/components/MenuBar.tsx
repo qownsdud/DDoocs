@@ -148,6 +148,7 @@ export default function MenuBar({
         edit("잘라내기", () => copyOrCut("cut"), { shortcut: "Ctrl+X" }),
         { label: "복사", run: () => copyOrCut("copy"), shortcut: "Ctrl+C", disabled: !editor },
         edit("붙여넣기", () => void paste(), { shortcut: "Ctrl+V" }),
+        edit("서식 없이 붙여넣기", () => void paste(), { shortcut: "Ctrl+Shift+V" }),
         { label: "모두 선택", run: () => chain().selectAll().run(), shortcut: "Ctrl+A", disabled: !editor },
         "separator",
         { label: "찾기...", run: () => store.setRightSidebarTab("find"), shortcut: "Ctrl+F" },

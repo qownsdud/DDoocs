@@ -11,6 +11,7 @@ import { BubbleMenu } from "@tiptap/react";
 import { Bold, Italic, Link as LinkIcon, MessageSquarePlus, Strikethrough, Underline } from "lucide-react";
 import { useEffect, useReducer, useRef, type ReactNode } from "react";
 import { useEditorStore } from "../store/useEditorStore";
+import { safeHref } from "./ContextMenu";
 
 export interface SelectionBubbleProps {
   editor: Editor | null;
@@ -101,7 +102,7 @@ function Dots({
 const Divider = () => <span aria-hidden className="mx-0.5 h-5 w-px bg-slate-200 dark:bg-slate-700" />;
 
 export default function SelectionBubble({ editor, onAddComment, onEditLink }: SelectionBubbleProps) {
-  const { editorMode, setRightSidebarTab } = useEditorStore();
+  const { editorMode, setRightSidebarTab, showToast } = useEditorStore();
   const [, rerender] = useReducer((n: number) => n + 1, 0);
   // `shouldShow` is bound once by the plugin, so it reads the mode through a ref.
   const modeRef = useRef(editorMode);
@@ -118,6 +119,19 @@ export default function SelectionBubble({ editor, onAddComment, onEditLink }: Se
   if (!editor) return null;
 
   const chain = () => editor.chain().focus();
+  const linkHref: string = editor.getAttributes("link").href ?? "";
+
+  const openLink = () => {
+    const url = safeHref(linkHref);
+    if (url) window.open(url, "_blank", "noopener,noreferrer");
+    else showToast("열 수 없는 링크 주소입니다.", "error");
+  };
+  const copyLink = () => {
+    navigator.clipboard.writeText(linkHref).then(
+      () => showToast("링크를 복사했습니다."),
+      () => showToast("링크를 복사할 수 없습니다.", "error"),
+    );
+  };
 
   return (
     // The wrapper stays put while tippy moves the menu element out of it.
@@ -200,6 +214,55 @@ export default function SelectionBubble({ editor, onAddComment, onEditLink }: Se
               }
             />
           </div>
+        </div>
+      </BubbleMenu>
+      <BubbleMenu
+        editor={editor}
+        pluginKey="ddoocsLinkBubble"
+        shouldShow={({ editor: current }) =>
+          modeRef.current !== "view" &&
+          current.isEditable &&
+          current.state.selection.empty &&
+          current.isActive("link")
+        }
+        tippyOptions={{
+          duration: 100,
+          placement: "bottom-start",
+          maxWidth: "none",
+          zIndex: 40,
+          appendTo: () => document.body,
+        }}
+      >
+        <div
+          role="toolbar"
+          aria-label="링크"
+          className={`flex items-center gap-0.5 rounded-lg border border-slate-200 bg-white p-1 text-slate-700 shadow-xl dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 ${
+            editorMode === "view" ? "hidden" : ""
+          }`}
+        >
+          <span title={linkHref} className="max-w-[220px] truncate px-1.5 text-xs text-blue-600 dark:text-blue-300">
+            {linkHref}
+          </span>
+          <Divider />
+          <Btn label="열기" onClick={openLink}>
+            열기
+          </Btn>
+          <Btn
+            label="편집"
+            onClick={() => {
+              // The modal edits the whole link, not only the cursor position.
+              chain().extendMarkRange("link").run();
+              onEditLink();
+            }}
+          >
+            편집
+          </Btn>
+          <Btn label="복사" onClick={copyLink}>
+            복사
+          </Btn>
+          <Btn label="해제" onClick={() => chain().extendMarkRange("link").unsetLink().run()}>
+            해제
+          </Btn>
         </div>
       </BubbleMenu>
     </div>

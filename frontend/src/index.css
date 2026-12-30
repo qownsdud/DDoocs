@@ -65,6 +65,7 @@ body {
 /* --------------------------------- Editor --------------------------------- */
 
 .ddoocs-editor-content .ProseMirror {
+  tab-size: 4;
   outline: none;
   font-family: "Noto Sans KR", "Malgun Gothic", sans-serif;
   font-size: 11pt;
@@ -177,6 +178,32 @@ body {
   cursor: col-resize;
 }
 
+/* Gap cursor (beside a table or an image that has no text position) */
+.ddoocs-editor-content .ProseMirror-gapcursor {
+  display: none;
+  position: relative;
+  pointer-events: none;
+}
+.ddoocs-editor-content .ProseMirror-gapcursor::after {
+  content: "";
+  display: block;
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1.3em;
+  background: var(--ddoocs-accent);
+  animation: ddoocs-gapcursor 1.1s steps(2, start) infinite;
+}
+.ddoocs-editor-content .ProseMirror-focused .ProseMirror-gapcursor {
+  display: block;
+}
+@keyframes ddoocs-gapcursor {
+  to {
+    visibility: hidden;
+  }
+}
+
 /* Quote and code */
 .ddoocs-editor-content blockquote {
   border-left: 4px solid var(--ddoocs-border);
@@ -231,6 +258,15 @@ body {
 }
 .ddoocs-editor-content [data-ddoocs-page-spacer="true"] {
   display: block;
+}
+.ddoocs-editor-content tr[data-ddoocs-page-spacer="true"] {
+  display: table-row;
+}
+.ddoocs-editor-content tr[data-ddoocs-page-spacer="true"],
+.ddoocs-editor-content tr[data-ddoocs-page-spacer="true"] > td {
+  border: none !important;
+  background: transparent !important;
+  padding: 0 !important;
 }
 .ddoocs-editor-content .ProseMirror-selectednode[data-ddoocs-page-break] {
   outline: 2px solid var(--ddoocs-accent);

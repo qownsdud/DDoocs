@@ -1309,6 +1309,9 @@ export default function RibbonToolbar({
               }`}
             >
               {tab.label}
+              {tab.key === "table" && inTable && (
+                <span className="ml-1 inline-block h-1.5 w-1.5 rounded-full bg-blue-600 dark:bg-blue-400" />
+              )}
             </button>
           ))}
         </div>

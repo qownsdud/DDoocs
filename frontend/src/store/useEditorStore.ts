@@ -661,8 +661,9 @@ async function openDesktopPath(filePath: string): Promise<void> {
 async function saveDesktopPath(
   filePath: string,
   format: DocumentFormat,
+  tabId?: string,
 ): Promise<{ savedPath: string; size: number }> {
-  const tab = findTab();
+  const tab = findTab(tabId);
   if (!tab) throw new Error("저장할 문서가 없습니다.");
   const response = await postJson(
     "/api/desktop/save-path",
@@ -693,15 +694,16 @@ async function openNativeFile(): Promise<boolean> {
   return true;
 }
 
-async function saveNativeFile(format?: DocumentFormat, suggestedName?: string): Promise<boolean> {
+/** Resolves `false` when nothing was saved, including a cancelled dialog. */
+async function saveNativeFile(format?: DocumentFormat, suggestedName?: string, tabId?: string): Promise<boolean> {
   const bridge = window.ddoocsDesktop;
-  const tab = findTab();
+  const tab = findTab(tabId);
   if (!bridge?.isDesktop || !tab) return false;
   const fmt = format ?? tab.currentFormat;
   const defaultName = suggestedName || tab.doc.metadata.title || "제목 없는 문서";
   const target = await bridge.saveFileDialog(defaultName, fmt);
-  if (!target) return true;
-  await saveDesktopPath(target, fmt);
+  if (!target) return false;
+  await saveDesktopPath(target, fmt, tab.id);
   return true;
 }
 

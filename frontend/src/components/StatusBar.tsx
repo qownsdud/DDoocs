@@ -2,7 +2,7 @@ import type { Editor } from "@tiptap/core";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { CellSelection, isInTable } from "@tiptap/pm/tables";
 import { Minus, Plus } from "lucide-react";
-import { useEffect, useMemo, useReducer } from "react";
+import { useEffect, useMemo, useReducer, useState } from "react";
 import { computeSelectedCellsStats } from "../extensions/EnhancedTable";
 import { useEditorStore, type ViewLayout } from "../store/useEditorStore";
 import type { EditorMode } from "../types/document";
@@ -12,6 +12,7 @@ export interface StatusBarProps {
   currentPage: number;
   totalPages: number;
   f5Level: number;
+  onOpenWordCount?: () => void;
 }
 
 const ZOOM_STEP = 10;
@@ -60,7 +61,13 @@ const BADGE = "rounded-md bg-slate-100/90 px-1.5 py-0.5 text-slate-500 dark:bg-s
 const BUTTON =
   "inline-flex h-5 min-w-5 items-center justify-center rounded px-1 hover:bg-slate-100 dark:hover:bg-slate-700 [.theme-sepia_&]:hover:bg-[#e9dfc6]";
 
-export default function StatusBar({ editor, currentPage, totalPages, f5Level }: StatusBarProps) {
+export default function StatusBar({
+  editor,
+  currentPage,
+  totalPages,
+  f5Level,
+  onOpenWordCount,
+}: StatusBarProps) {
   const { editorMode, viewLayout, zoom, setViewLayout, setZoom } = useEditorStore();
   const [, rerender] = useReducer((n: number) => n + 1, 0);
 
@@ -78,6 +85,25 @@ export default function StatusBar({ editor, currentPage, totalPages, f5Level }: 
   const doc = editor?.state.doc;
   const counts = useMemo(() => countText(doc), [doc]);
 
+  const selection = editor?.state.selection;
+  let selectedChars = 0;
+  if (selection && !selection.empty) {
+    // A CellSelection has one range per cell; from/to alone would miss cells.
+    for (const { $from, $to } of selection.ranges) {
+      const text = selection.$from.doc.textBetween($from.pos, $to.pos, "\n", leafText);
+      selectedChars += [...text.replace(/\n/g, "")].length;
+    }
+  }
+
+  const [jump, setJump] = useState<string | null>(null);
+  const jumpToPage = () => {
+    const page = Math.trunc(Number(jump));
+    setJump(null);
+    if (page >= 1) {
+      window.dispatchEvent(new CustomEvent("ddoocs:jump-page", { detail: Math.min(page, totalPages) }));
+    }
+  };
+
   const textAttrs: Record<string, any> = editor?.getAttributes("textStyle") ?? {};
   const blockAttrs: Record<string, any> =
     editor?.getAttributes(editor.isActive("heading") ? "heading" : "paragraph") ?? {};
@@ -91,14 +117,58 @@ export default function StatusBar({ editor, currentPage, totalPages, f5Level }: 
       className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-slate-200/80 bg-[#f8fafc] px-3.5 py-1 text-[11px] tabular-nums text-slate-500 print:hidden dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400 [.theme-sepia_&]:border-[#d9ccab] [.theme-sepia_&]:bg-[#efe5ce] [.theme-sepia_&]:text-[#5b4636]"
     >
       <div className="flex flex-wrap items-center gap-x-3">
-        <span>
-          {currentPage} / {totalPages}쪽
+        <span className="relative">
+          <button
+            type="button"
+            title="쪽 이동"
+            aria-expanded={jump !== null}
+            className={BUTTON}
+            onClick={() => setJump(jump === null ? String(currentPage) : null)}
+          >
+            {currentPage} / {totalPages}쪽
+          </button>
+          {jump !== null && (
+            <span className="absolute bottom-full left-0 z-30 mb-1 flex items-center gap-1 whitespace-nowrap rounded-md border border-slate-200 bg-white p-1.5 shadow-lg dark:border-slate-700 dark:bg-slate-900">
+              <input
+                autoFocus
+                type="number"
+                min={1}
+                max={totalPages}
+                aria-label="이동할 쪽 번호"
+                value={jump}
+                onFocus={(event) => event.target.select()}
+                onChange={(event) => setJump(event.target.value)}
+                onBlur={() => setJump(null)}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing) return;
+                  if (event.key === "Enter") jumpToPage();
+                  else if (event.key === "Escape") setJump(null);
+                }}
+                className="w-16 rounded border border-slate-300 bg-transparent px-1 py-0.5 outline-none focus:border-blue-500 dark:border-slate-600"
+              />
+              쪽으로 이동 (Enter)
+            </span>
+          )}
         </span>
-        <span title="공백 포함 / 공백 제외">
-          글자 {format(counts.chars)} / {format(counts.charsNoSpace)}
-        </span>
+        <button
+          type="button"
+          title={selectedChars ? "선택한 글자 / 전체 글자 (공백 포함)" : "공백 포함 / 공백 제외"}
+          className={BUTTON}
+          onClick={() => onOpenWordCount?.()}
+        >
+          {selectedChars
+            ? `선택 ${format(selectedChars)} / ${format(counts.chars)}자`
+            : `글자 ${format(counts.chars)} / ${format(counts.charsNoSpace)}`}
+        </button>
         <span>단어 {format(counts.words)}</span>
-        <span title="200자 원고지 (공백 포함 글자 수 기준)">원고지 {counts.manuscript.toFixed(1)}매</span>
+        <button
+          type="button"
+          title="200자 원고지 (공백 포함 글자 수 기준)"
+          className={BUTTON}
+          onClick={() => onOpenWordCount?.()}
+        >
+          원고지 {counts.manuscript.toFixed(1)}매
+        </button>
         <span title="UTF-8">{format(counts.bytes)} bytes</span>
       </div>
 

@@ -436,18 +436,57 @@ const SYMBOL_GROUPS: ReadonlyArray<{ label: string; symbols: string[] }> = [
   { label: "원문자", symbols: [...range(0x2460, 15), ...range(0x3260, 14), ...range(0x24d0, 26)] },
   { label: "수학/단위", symbols: words("± × ÷ ≠ ≤ ≥ ≈ ∞ ∑ √ ℃ ㎡ ㎞ ₩") },
   { label: "괄호/문장부호", symbols: words("「」 『』 《》 【】 〈〉 · … —") },
+  { label: "자주 쓰는 기호", symbols: words("✓ ✔ ✗ ☑ ☐ § ¶ ° ‰ № ㈜ ㉿ ™ ® ©") },
 ];
+
+const RECENT_SYMBOLS_KEY = "ddoocs_recent_symbols_v1";
+const RECENT_SYMBOLS_MAX = 16;
+
+function loadRecentSymbols(): string[] {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(RECENT_SYMBOLS_KEY) ?? "[]");
+    if (!Array.isArray(value)) return [];
+    return value.filter((item): item is string => typeof item === "string").slice(0, RECENT_SYMBOLS_MAX);
+  } catch {
+    return [];
+  }
+}
 
 function SymbolModal({ editor, onClose }: BodyProps) {
   const [group, setGroup] = useState(0);
+  const [recent, setRecent] = useState(loadRecentSymbols);
   const insert = (symbol: string) => {
     if (isLocked(editor)) return;
     // No editor focus, so several symbols can be inserted in a row.
     editor.view.dispatch(editor.state.tr.insertText(symbol).scrollIntoView());
+    const next = [symbol, ...recent.filter((item) => item !== symbol)].slice(0, RECENT_SYMBOLS_MAX);
+    setRecent(next);
+    try {
+      localStorage.setItem(RECENT_SYMBOLS_KEY, JSON.stringify(next));
+    } catch {
+      // Storage may be full or disabled; the list then lasts only while the modal is open.
+    }
   };
+  const symbolButton = (symbol: string) => (
+    <button
+      key={symbol}
+      type="button"
+      disabled={isLocked(editor)}
+      className={`${PLAIN} !px-0 text-base`}
+      onClick={() => insert(symbol)}
+    >
+      {symbol}
+    </button>
+  );
 
   return (
     <>
+      {recent.length > 0 && (
+        <div className="mb-3">
+          <h3 className="mb-1 text-xs font-bold">최근 사용</h3>
+          <div className="grid grid-cols-8 gap-1">{recent.map(symbolButton)}</div>
+        </div>
+      )}
       <div role="tablist" className="mb-3 flex flex-wrap gap-1">
         {SYMBOL_GROUPS.map((g, i) => (
           <button
@@ -463,17 +502,7 @@ function SymbolModal({ editor, onClose }: BodyProps) {
         ))}
       </div>
       <div role="tabpanel" className="grid grid-cols-8 gap-1">
-        {SYMBOL_GROUPS[group].symbols.map((symbol) => (
-          <button
-            key={symbol}
-            type="button"
-            disabled={isLocked(editor)}
-            className={`${PLAIN} !px-0 text-base`}
-            onClick={() => insert(symbol)}
-          >
-            {symbol}
-          </button>
-        ))}
+        {SYMBOL_GROUPS[group].symbols.map(symbolButton)}
       </div>
       <Actions onClose={onClose} />
     </>
@@ -1289,6 +1318,7 @@ const SHORTCUTS: ReadonlyArray<{ group: string; items: ReadonlyArray<[string, st
       ["Ctrl+Shift+S", "다른 이름으로 저장"],
       ["Ctrl+O", "열기"],
       ["Ctrl+P", "인쇄"],
+      ["Ctrl+W", "탭 닫기"],
     ],
   },
   {
@@ -1298,6 +1328,13 @@ const SHORTCUTS: ReadonlyArray<{ group: string; items: ReadonlyArray<[string, st
       ["Ctrl+H", "바꾸기"],
       ["Ctrl+Enter", "쪽 나누기"],
       ["/", "슬래시 커맨드"],
+      ["Ctrl+Shift+V", "서식 없이 붙여넣기"],
+      ["Ctrl+] / Ctrl+[", "글자 크기 1pt 키우기 / 줄이기"],
+      ["Ctrl+Shift+L/E/R/J", "왼쪽 / 가운데 / 오른쪽 / 양쪽 정렬"],
+      ["Tab / Shift+Tab", "들여쓰기 / 내어쓰기"],
+      ["Ctrl+Alt+M", "댓글(메모) 넣기"],
+      ["Ctrl+F10", "문자표"],
+      ["Ctrl+클릭", "링크 열기"],
     ],
   },
   {
@@ -1348,7 +1385,7 @@ function ShortcutsModal({ onClose }: BodyProps) {
 function AboutModal({ onClose }: BodyProps) {
   return (
     <>
-      <p className="text-sm font-semibold">DDoocs Studio 1.0.0</p>
+      <p className="text-sm font-semibold">DDoocs Studio 1.0.4</p>
       <p className="mt-2 text-sm">HWPX, HWP, DOCX, DOC, PDF, HTML 문서를 편집하는 워드 프로세서입니다.</p>
       <Actions onClose={onClose} />
     </>

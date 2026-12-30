@@ -4,6 +4,7 @@ import TableCell from "@tiptap/extension-table-cell";
 import TableHeader from "@tiptap/extension-table-header";
 import TableRow from "@tiptap/extension-table-row";
 import type { Node as PMNode } from "@tiptap/pm/model";
+import { TextSelection } from "@tiptap/pm/state";
 import { CellSelection, isInTable, selectedRect } from "@tiptap/pm/tables";
 import type { BorderSpec } from "../types/document";
 
@@ -78,7 +79,86 @@ function cellAttributes() {
   };
 }
 
-export const EnhancedTable = Table.extend({});
+/** Inserts an empty paragraph directly before or after the table holding the selection. */
+export function insertParagraphAroundTable(editor: Editor, where: "before" | "after"): boolean {
+  const { state, view } = editor;
+  if (!editor.isEditable || !isInTable(state)) return false;
+  const { table, tableStart } = selectedRect(state);
+  const tablePos = tableStart - 1;
+  const pos = where === "before" ? tablePos : tablePos + table.nodeSize;
+  const paragraph = state.schema.nodes.paragraph?.createAndFill();
+  if (!paragraph) return false;
+  const $pos = state.doc.resolve(pos);
+  if (!$pos.parent.canReplaceWith($pos.index(), $pos.index(), paragraph.type)) return false;
+  const tr = state.tr.insert(pos, paragraph);
+  tr.setSelection(TextSelection.create(tr.doc, pos + 1));
+  view.dispatch(tr.scrollIntoView());
+  view.focus();
+  return true;
+}
+
+/** Leaves a table that starts or ends the document by creating a paragraph next to it. */
+function escapeTable(editor: Editor, where: "before" | "after"): boolean {
+  const { state, view } = editor;
+  const { selection } = state;
+  if (view.composing || !selection.empty || !isInTable(state)) return false;
+  const rect = selectedRect(state);
+  const tablePos = rect.tableStart - 1;
+  const { $from } = selection;
+
+  let cellDepth = $from.depth;
+  while (cellDepth > 0 && !/cell/.test($from.node(cellDepth).type.spec.tableRole ?? "")) cellDepth -= 1;
+  if (cellDepth === 0) return false;
+
+  for (let d = cellDepth; d < $from.depth; d += 1) {
+    const edgeIndex = where === "before" ? 0 : $from.node(d).childCount - 1;
+    if ($from.index(d) !== edgeIndex) return false;
+  }
+
+  if (where === "before") {
+    if (tablePos !== 0 || rect.top !== 0 || !view.endOfTextblock("up")) return false;
+  } else {
+    if (tablePos + rect.table.nodeSize !== state.doc.content.size) return false;
+    if (rect.bottom !== rect.map.height || rect.right !== rect.map.width) return false;
+    if ($from.parentOffset !== $from.parent.content.size) return false;
+  }
+  return insertParagraphAroundTable(editor, where);
+}
+
+/** Empties the selected cells; a whole-table selection is left to the default table deletion. */
+function clearSelectedCells(editor: Editor): boolean {
+  const { state, view } = editor;
+  const { selection } = state;
+  if (!(selection instanceof CellSelection)) return false;
+  const { map, top, left, bottom, right } = selectedRect(state);
+  if (top === 0 && left === 0 && bottom === map.height && right === map.width) return false;
+
+  const paragraph = state.schema.nodes.paragraph;
+  const tr = state.tr;
+  selection.forEachCell((cell, pos) => {
+    const first = cell.firstChild;
+    if (cell.childCount === 1 && first?.type === paragraph && first.content.size === 0) return;
+    const empty = paragraph.createAndFill();
+    if (empty) tr.replaceWith(tr.mapping.map(pos + 1), tr.mapping.map(pos + cell.nodeSize - 1), empty);
+  });
+  if (tr.docChanged) view.dispatch(tr);
+  return true;
+}
+
+export const EnhancedTable = Table.extend({
+  addKeyboardShortcuts() {
+    const parent: Record<string, any> = this.parent?.() ?? {};
+    const remove = (key: "Delete" | "Backspace") => (props: unknown) =>
+      clearSelectedCells(this.editor) || Boolean(parent[key]?.(props));
+    return {
+      ...parent,
+      ArrowUp: () => escapeTable(this.editor, "before"),
+      ArrowDown: () => escapeTable(this.editor, "after"),
+      Delete: remove("Delete"),
+      Backspace: remove("Backspace"),
+    };
+  },
+});
 
 export const EnhancedTableRow = TableRow.extend({
   addAttributes() {
@@ -141,31 +221,66 @@ function presetBorder(preset: TableBorderPreset, side: Side, onEdge: boolean): B
   }
 }
 
-/** Applies a border preset to the whole table containing the selection. */
+/**
+ * Applies a border preset to the selected cell block, or to the whole table
+ * when only a cursor (or every cell) is selected.
+ */
 export function applyTableBorderPreset(editor: Editor, preset: TableBorderPreset): boolean {
   const { state } = editor;
   if (!isInTable(state)) return false;
-  const { map, table, tableStart } = selectedRect(state);
-  const tr = state.tr;
+  const rect = selectedRect(state);
+  const { map, table, tableStart } = rect;
+  const isPartial =
+    state.selection instanceof CellSelection &&
+    !(rect.top === 0 && rect.left === 0 && rect.bottom === map.height && rect.right === map.width);
+  const area = isPartial ? rect : { top: 0, left: 0, bottom: map.height, right: map.width };
 
-  for (const pos of new Set(map.map)) {
+  const updates = new Map<number, Record<string, unknown>>();
+  const setSide = (pos: number, side: Side, border: BorderSpec) => {
     const cell = table.nodeAt(pos);
-    if (!cell) continue;
-    const rect = map.findCell(pos);
-    const onEdge: Record<Side, boolean> = {
-      Top: rect.top === 0,
-      Bottom: rect.bottom === map.height,
-      Left: rect.left === 0,
-      Right: rect.right === map.width,
-    };
-    const attrs: Record<string, unknown> = { ...cell.attrs };
-    for (const side of SIDES) {
-      attrs[`border${side}`] = { ...presetBorder(preset, side, onEdge[side]) };
+    if (!cell) return;
+    let attrs = updates.get(pos);
+    if (!attrs) updates.set(pos, (attrs = { ...cell.attrs }));
+    attrs[`border${side}`] = { ...border };
+  };
+
+  for (let row = area.top; row < area.bottom; row += 1) {
+    for (let col = area.left; col < area.right; col += 1) {
+      const pos = map.map[row * map.width + col];
+      const cellRect = map.findCell(pos);
+      const onEdge: Record<Side, boolean> = {
+        Top: cellRect.top <= area.top,
+        Bottom: cellRect.bottom >= area.bottom,
+        Left: cellRect.left <= area.left,
+        Right: cellRect.right >= area.right,
+      };
+      for (const side of SIDES) setSide(pos, side, presetBorder(preset, side, onEdge[side]));
     }
-    // Attribute-only changes keep node sizes, so positions stay valid.
-    tr.setNodeMarkup(tableStart + pos, undefined, attrs);
   }
 
+  // Collapsed borders are shared, so the cells touching the block are updated too.
+  if (isPartial) {
+    for (let col = area.left; col < area.right; col += 1) {
+      if (area.top > 0) {
+        setSide(map.map[(area.top - 1) * map.width + col], "Bottom", presetBorder(preset, "Top", true));
+      }
+      if (area.bottom < map.height) {
+        setSide(map.map[area.bottom * map.width + col], "Top", presetBorder(preset, "Bottom", true));
+      }
+    }
+    for (let row = area.top; row < area.bottom; row += 1) {
+      if (area.left > 0) {
+        setSide(map.map[row * map.width + area.left - 1], "Right", presetBorder(preset, "Left", true));
+      }
+      if (area.right < map.width) {
+        setSide(map.map[row * map.width + area.right], "Left", presetBorder(preset, "Right", true));
+      }
+    }
+  }
+
+  const tr = state.tr;
+  // Attribute-only changes keep node sizes, so positions stay valid.
+  updates.forEach((attrs, pos) => tr.setNodeMarkup(tableStart + pos, undefined, attrs));
   editor.view.dispatch(tr);
   return true;
 }

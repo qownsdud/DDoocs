@@ -24,6 +24,7 @@ const AUTH_TOKEN = crypto.randomBytes(24).toString("hex");
 let mainWindow = null;
 let backendProcess = null;
 let pendingOpenFiles = [];
+let allowWindowClose = false;
 
 function extractFileArgs(argv) {
   return argv
@@ -172,6 +173,7 @@ function sendFileToWindow(filePath) {
 
 function createWindow(port) {
   const { iconPath } = resolvePaths();
+  allowWindowClose = false;
   mainWindow = new BrowserWindow({
     width: 1400,
     height: 900,
@@ -202,11 +204,18 @@ function createWindow(port) {
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url) && !url.startsWith(`http://127.0.0.1:${port}`)) {
+    if (/^(https?|mailto):/i.test(url) && !url.startsWith(`http://127.0.0.1:${port}`)) {
       shell.openExternal(url);
       return { action: "deny" };
     }
     return { action: "allow" };
+  });
+
+  // The renderer decides whether unsaved documents allow closing.
+  mainWindow.on("close", (event) => {
+    if (allowWindowClose || !mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isCrashed()) return;
+    event.preventDefault();
+    mainWindow.webContents.send("ddoocs:request-close");
   });
 
   mainWindow.on("closed", () => {
@@ -314,6 +323,11 @@ if (!gotLock) {
 
   ipcMain.handle("ddoocs:print-html", (_event, html) => printHtml(html));
 
+  ipcMain.on("ddoocs:confirm-close", () => {
+    allowWindowClose = true;
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
+  });
+
   app.whenReady().then(async () => {
     if (process.platform !== "darwin") Menu.setApplicationMenu(null);
     pendingOpenFiles = extractFileArgs(process.argv);
@@ -329,7 +343,7 @@ if (!gotLock) {
     }
   });
 
-  app.on("before-quit", stopBackend);
+  app.on("will-quit", stopBackend);
   app.on("window-all-closed", () => {
     stopBackend();
     if (process.platform !== "darwin") app.quit();

@@ -15,4 +15,10 @@ contextBridge.exposeInMainWorld("ddoocsDesktop", {
     ipcRenderer.on("ddoocs:open-file", listener);
     return () => ipcRenderer.removeListener("ddoocs:open-file", listener);
   },
+  onRequestClose: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on("ddoocs:request-close", listener);
+    return () => ipcRenderer.removeListener("ddoocs:request-close", listener);
+  },
+  confirmClose: () => ipcRenderer.send("ddoocs:confirm-close"),
 });

@@ -364,7 +364,7 @@ const findHighlightPlugin = () =>
   });
 
 function FindPanel({ editor }: RightSidebarProps) {
-  const { editorMode } = useEditorStore();
+  const { editorMode, setRightSidebarTab } = useEditorStore();
   const [query, setQuery] = useState("");
   const [replacement, setReplacement] = useState("");
   const [caseSensitive, setCaseSensitive] = useState(false);
@@ -391,12 +391,41 @@ function FindPanel({ editor }: RightSidebarProps) {
   useEffect(() => setCurrent(-1), [pattern, editor]);
 
   useEffect(() => {
+    const onFind = (event: Event) => {
+      const next = (event as CustomEvent<{ query?: string }>).detail?.query;
+      if (next) setQuery(next);
+      inputRef.current?.focus();
+      // Select after the new value has been rendered.
+      requestAnimationFrame(() => inputRef.current?.select());
+    };
+    window.addEventListener("ddoocs:find", onFind);
+    return () => window.removeEventListener("ddoocs:find", onFind);
+  }, []);
+
+  useEffect(() => {
     if (!editor) return;
     editor.registerPlugin(findHighlightPlugin());
     return () => {
-      if (!editor.isDestroyed) editor.unregisterPlugin(findKey);
+      if (editor.isDestroyed) return;
+      editor.view.dispatch(editor.state.tr.setMeta(findKey, DecorationSet.empty));
+      editor.unregisterPlugin(findKey);
     };
   }, [editor]);
+
+  const close = () => {
+    if (editor && !editor.isDestroyed) {
+      editor.view.dispatch(editor.state.tr.setMeta(findKey, DecorationSet.empty));
+    }
+    setRightSidebarTab(null);
+    editor?.commands.focus();
+  };
+
+  const onEscape = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== "Escape" || event.nativeEvent.isComposing) return false;
+    event.preventDefault();
+    close();
+    return true;
+  };
 
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
@@ -461,6 +490,7 @@ function FindPanel({ editor }: RightSidebarProps) {
         value={query}
         onChange={(event) => setQuery(event.target.value)}
         onKeyDown={(event) => {
+          if (onEscape(event)) return;
           if (isSubmit(event)) step(event.shiftKey ? -1 : 1);
         }}
         className={FIELD}
@@ -470,6 +500,10 @@ function FindPanel({ editor }: RightSidebarProps) {
         placeholder="바꾸기"
         value={replacement}
         onChange={(event) => setReplacement(event.target.value)}
+        onKeyDown={(event) => {
+          if (onEscape(event)) return;
+          if (isSubmit(event) && !locked) replaceOne();
+        }}
         className={FIELD}
       />
       <div className="flex gap-3 text-xs">
