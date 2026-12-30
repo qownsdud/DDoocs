@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld("ddoocsDesktop", {
   openFileDialog: () => ipcRenderer.invoke("ddoocs:open-file-dialog"),
   saveFileDialog: (defaultName, format) =>
     ipcRenderer.invoke("ddoocs:save-file-dialog", defaultName, format),
+  printHtml: (html) => ipcRenderer.invoke("ddoocs:print-html", html),
   onOpenExternalFile: (callback) => {
     const listener = (_event, filePath) => callback(filePath);
     ipcRenderer.on("ddoocs:open-file", listener);

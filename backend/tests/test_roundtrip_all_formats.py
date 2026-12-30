@@ -307,3 +307,49 @@ def test_foreign_cv_html_preserves_css_flex_header_and_borders() -> None:
     loc_style = loc_blocks[0].inlines[0].style
     assert loc_style.italic is True
     assert loc_style.color == "#64748b"
+
+
+# ====================================================================== print
+
+def test_pdf_export_wraps_long_korean_and_page_break() -> None:
+    def paragraph(text: str) -> BlockNode:
+        return BlockNode(type="paragraph", inlines=[InlineNode(text=text)])
+
+    doc = DDoocsDocument(blocks=[
+        paragraph("자동 줄바꿈을 확인하는 긴 한글 문단입니다. " * 20),
+        paragraph("ㅂ" * 120),
+        BlockNode(type="page_break"),
+        paragraph("두번째쪽문단"),
+    ])
+
+    with fitz.open(stream=pdf_codec.export_pdf(doc), filetype="pdf") as pdf:
+        assert pdf.page_count >= 2
+        for page in pdf:
+            for block in page.get_text("dict")["blocks"]:
+                for line in block.get("lines", []):
+                    assert line["bbox"][2] <= page.rect.width
+        assert "두번째쪽문단" in pdf[1].get_text()
+        assert pdf[0].get_text().count("ㅂ") == 120
+
+
+def test_api_render_html_for_print(client: TestClient, sample_document: DDoocsDocument) -> None:
+    response = client.post("/api/documents/render-html", json=sample_document.to_json_dict())
+
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("text/html")
+    for expected in ("@page", "overflow-wrap:anywhere", "del[data-change-id]"):
+        assert expected in response.text
+
+
+@pytest.mark.parametrize("original", ["/usr/lib/original", None])
+def test_chrome_env_strips_pyinstaller_ld_library_path(
+    monkeypatch: pytest.MonkeyPatch, original: str | None,
+) -> None:
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/tmp/_MEI123")
+    if original is None:
+        monkeypatch.delenv("LD_LIBRARY_PATH_ORIG", raising=False)
+    else:
+        monkeypatch.setenv("LD_LIBRARY_PATH_ORIG", original)
+
+    assert pdf_codec._chrome_env().get("LD_LIBRARY_PATH") == original

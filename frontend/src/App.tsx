@@ -47,9 +47,10 @@ import {
   type TableBorderPreset,
 } from "./extensions/EnhancedTable";
 import { FontStyle } from "./extensions/FontStyle";
+import { Pagination } from "./extensions/Pagination";
 import { ParagraphStyle } from "./extensions/ParagraphStyle";
 import { isDesktopMode, useEditorStore } from "./store/useEditorStore";
-import { FORMAT_LABELS, type DocumentFormat } from "./types/document";
+import { FORMAT_LABELS, type DDoocsDocument, type DocumentFormat } from "./types/document";
 
 const DEBOUNCE_MS = 150;
 const LINE_HEIGHT_STEP = 5;
@@ -262,6 +263,27 @@ function collapseSpaces(editor: CoreEditor): number {
   return ranges.length;
 }
 
+/** Prints a standalone HTML document from a hidden frame (web mode). */
+function printInFrame(html: string): void {
+  const frame = document.createElement("iframe");
+  frame.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden";
+  frame.onload = async () => {
+    const target = frame.contentWindow;
+    if (!target) return frame.remove();
+    await frame.contentDocument?.fonts?.ready;
+    // Some browsers never fire `afterprint`, hence the timeout.
+    const timer = setTimeout(() => frame.remove(), 5 * 60_000);
+    target.addEventListener("afterprint", () => {
+      clearTimeout(timer);
+      setTimeout(() => frame.remove(), 0);
+    });
+    target.focus();
+    target.print();
+  };
+  frame.srcdoc = html;
+  document.body.appendChild(frame);
+}
+
 /* ----------------------------------- App ---------------------------------- */
 
 export default function App() {
@@ -288,8 +310,8 @@ export default function App() {
     pendingRef.current = null;
   }, []);
 
-  /** Writes the editor content to the tab it was loaded from. */
-  const flush = useCallback(() => {
+  /** Writes the editor content to the tab it was loaded from and returns what was written. */
+  const flush = useCallback((): { tabId: string; doc: DDoocsDocument } | undefined => {
     const pending = pendingRef.current;
     if (!pending) return;
     cancelPending();
@@ -299,6 +321,7 @@ export default function App() {
     const doc = tiptapToDocument(json, tab.doc);
     loadedRef.current = { tabId: tab.id, blocks: doc.blocks };
     storeRef.current.updateDocument(doc, tab.id, json);
+    return { tabId: tab.id, doc };
   }, [cancelPending]);
 
   const extensions = useMemo(
@@ -321,6 +344,7 @@ export default function App() {
       Placeholder.configure({ placeholder: PLACEHOLDER }),
       ResizableImage,
       PageBreak,
+      Pagination,
       MathInline,
       MathBlock,
       CalloutBox,
@@ -460,7 +484,39 @@ export default function App() {
     request.catch(() => {});
   }, [flush]);
 
-  const print = useCallback(() => window.print(), []);
+  const print = useCallback(async () => {
+    const flushed = flush();
+    const { activeTab: tab } = storeRef.current;
+    // The store snapshot in `storeRef` is not re-rendered yet right after `flush`.
+    const doc = flushed?.tabId === tab.id ? flushed.doc : tab.doc;
+
+    let html: string;
+    try {
+      const response = await fetch("/api/documents/render-html", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(doc),
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      html = await response.text();
+    } catch {
+      storeRef.current.showToast("인쇄용 문서를 만들지 못해 화면 인쇄로 대신합니다.", "error");
+      window.print();
+      return;
+    }
+
+    const printHtml = window.ddoocsDesktop?.printHtml;
+    if (!printHtml) {
+      printInFrame(html);
+      return;
+    }
+    try {
+      // `false` also means the user cancelled the dialog, so it is not reported.
+      await printHtml(html);
+    } catch {
+      storeRef.current.showToast("인쇄하지 못했습니다.", "error");
+    }
+  }, [flush]);
 
   const runCleanup = useCallback(() => {
     if (!editor || !editor.isEditable) return;

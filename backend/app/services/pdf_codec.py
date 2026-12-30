@@ -8,9 +8,12 @@ from __future__ import annotations
 import base64
 import io
 import json
+import logging
+import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from statistics import median
@@ -23,6 +26,8 @@ from app.schema import (
     TableCellNode, TableRowNode, TextStyle,
 )
 from app.services import html_codec
+
+logger = logging.getLogger(__name__)
 
 _SOURCE_NAME = "ddoocs-source.json"
 _CHROME = "/usr/bin/google-chrome"
@@ -44,6 +49,16 @@ _FONT_ALIASES = (
 
 # ====================================================================== export
 
+def _chrome_env() -> dict[str, str]:
+    """Environment for Chrome without the library path PyInstaller injects."""
+    env = os.environ.copy()
+    if "LD_LIBRARY_PATH_ORIG" in env:
+        env["LD_LIBRARY_PATH"] = env["LD_LIBRARY_PATH_ORIG"]
+    elif getattr(sys, "frozen", False):
+        env.pop("LD_LIBRARY_PATH", None)
+    return env
+
+
 def _print_with_chrome(html: str, work: Path) -> bytes | None:
     chrome = _CHROME if Path(_CHROME).exists() else (
         shutil.which("google-chrome") or shutil.which("chromium"))
@@ -51,12 +66,16 @@ def _print_with_chrome(html: str, work: Path) -> bytes | None:
         return None
     in_html, out_pdf = work / "input.html", work / "chrome.pdf"
     in_html.write_text(html, encoding="utf-8")
+    profile_dir = work / "chrome-profile"
+    profile_dir.mkdir(exist_ok=True)
     command = [chrome, "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
+               f"--user-data-dir={profile_dir}",
                "--no-pdf-header-footer", f"--print-to-pdf={out_pdf}", f"file://{in_html}"]
     try:
-        subprocess.run(command, check=True, capture_output=True, timeout=60)
+        subprocess.run(command, check=True, capture_output=True, timeout=60, env=_chrome_env())
         return out_pdf.read_bytes() or None
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning("Chrome headless PDF export failed: %s", exc)
         return None
 
 

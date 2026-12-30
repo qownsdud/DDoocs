@@ -191,6 +191,7 @@ export interface DesktopBridge {
   authToken: string;
   openFileDialog: () => Promise<string[]>;
   saveFileDialog: (defaultName: string, format: DocumentFormat) => Promise<string | null>;
+  printHtml?: (html: string) => Promise<boolean>;
   onOpenExternalFile: (callback: (filePath: string) => void) => () => void;
 }
 

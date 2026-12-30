@@ -413,6 +413,8 @@ html,body{{margin:0;padding:0;background:#fff}}
 body{{font-family:{_FALLBACK_FONTS};font-size:10.5pt;color:#1f2937;word-break:keep-all;overflow-wrap:anywhere;text-rendering:geometricPrecision}}
 p,h1,h2,h3,h4,h5,h6,li,blockquote,pre,.ddoocs-callout-content,.ddoocs-math-block{{white-space:pre-wrap;tab-size:4}}
 h1,h2,h3,h4,h5,h6{{font-size:inherit;font-weight:inherit;break-after:avoid}}
+.ddoocs-page,.ddoocs-body{{max-width:100%;overflow-wrap:anywhere;word-wrap:break-word}}
+p,h1,h2,h3,h4,h5,h6,li,blockquote,pre,td,th{{max-width:100%;overflow-wrap:anywhere;word-wrap:break-word}}
 ul,ol{{margin:0;padding-left:2em}}
 li.ddoocs-filler{{list-style:none}}
 li.ddoocs-task{{list-style:none}}

@@ -70,6 +70,7 @@ body {
   font-size: 11pt;
   line-height: 1.6;
   word-break: break-word;
+  overflow-wrap: anywhere;
   caret-color: var(--ddoocs-accent);
 }
 
@@ -228,6 +229,9 @@ body {
 .ddoocs-editor-content [data-ddoocs-page-break] {
   break-after: page;
 }
+.ddoocs-editor-content [data-ddoocs-page-spacer="true"] {
+  display: block;
+}
 .ddoocs-editor-content .ProseMirror-selectednode[data-ddoocs-page-break] {
   outline: 2px solid var(--ddoocs-accent);
 }
@@ -282,7 +286,37 @@ body {
     display: none !important;
   }
 
+  .ddoocs-app > div:has(> .ddoocs-canvas),
+  .ddoocs-canvas,
+  .ddoocs-canvas > div:not(.print\:hidden),
+  .ddoocs-canvas .w-max {
+    display: block !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    height: auto !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  .ddoocs-page-sheet-bg,
+  .ddoocs-margin-overlay,
+  .ddoocs-editor-content [data-ddoocs-page-spacer="true"] {
+    display: none !important;
+  }
+
+  .ddoocs-editor-content .ProseMirror {
+    max-width: 100% !important;
+    overflow-wrap: anywhere !important;
+    word-break: break-word !important;
+  }
+
+  /* `break-after` is dropped so that one break never yields a blank page. */
   .ddoocs-editor-content [data-ddoocs-page-break] {
+    break-before: page;
+    page-break-before: always;
+    break-after: auto !important;
     visibility: hidden;
     height: 0;
     margin: 0 !important;

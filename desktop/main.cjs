@@ -221,6 +221,44 @@ function createWindow(port) {
   mainWindow.loadURL(`http://127.0.0.1:${port}/`);
 }
 
+// Prints a standalone HTML document from a hidden window, so the editor layout never affects paging.
+async function printHtml(html) {
+  if (typeof html !== "string" || !html) return false;
+  const tmpFile = path.join(app.getPath("temp"), `ddoocs-print-${crypto.randomUUID()}.html`);
+  let win = null;
+  try {
+    await fs.promises.writeFile(tmpFile, html, { encoding: "utf8", mode: 0o600 });
+    win = new BrowserWindow({
+      show: false,
+      parent: mainWindow ?? undefined,
+      webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+    });
+    await win.loadFile(tmpFile);
+
+    let timer;
+    await Promise.race([
+      win.webContents.executeJavaScript("document.fonts ? document.fonts.ready.then(() => true) : true"),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, 3000);
+      }),
+    ]).finally(() => clearTimeout(timer));
+
+    return await new Promise((resolve) => {
+      win.once("closed", () => resolve(false));
+      win.webContents.print(
+        { silent: false, printBackground: true, preferCSSPageSize: true },
+        (success, failureReason) => {
+          if (!success) process.stderr.write(`[print] ${failureReason}\n`);
+          resolve(success);
+        },
+      );
+    });
+  } finally {
+    if (win && !win.isDestroyed()) win.destroy();
+    await fs.promises.unlink(tmpFile).catch(() => {});
+  }
+}
+
 // Single-instance lock so double-clicking another document reuses the running app.
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
@@ -273,6 +311,8 @@ if (!gotLock) {
     });
     return result.canceled ? null : result.filePath;
   });
+
+  ipcMain.handle("ddoocs:print-html", (_event, html) => printHtml(html));
 
   app.whenReady().then(async () => {
     if (process.platform !== "darwin") Menu.setApplicationMenu(null);

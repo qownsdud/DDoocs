@@ -240,7 +240,7 @@ export const PageBreak = Node.create({
         contenteditable: "false",
         style:
           "break-after: page; border-top: 1px dashed #94a3b8; text-align: center; " +
-          "color: #94a3b8; font-size: 9pt; margin: 12pt 0; user-select: none",
+          "color: #94a3b8; font-size: 9pt; margin: 4pt 0 0 0; user-select: none",
       }),
       ["span", {}, "── 쪽 나누기 ──"],
     ];

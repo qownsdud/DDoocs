@@ -1,5 +1,6 @@
 import { EditorContent, type Editor } from "@tiptap/react";
-import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
+import { paginationPluginKey } from "../extensions/Pagination";
 import { useEditorStore } from "../store/useEditorStore";
 
 export interface PageCanvasProps {
@@ -14,6 +15,7 @@ const PAGELESS_MAX_WIDTH = 860;
 const CROP_SIZE = 14;
 const CROP_GAP = 4;
 const BORDER_GAP = 10;
+const PAGE_GAP = 24;
 
 const PAPER =
   "bg-white text-slate-800 dark:bg-slate-800 dark:text-slate-100 [.theme-sepia_&]:bg-[#fbf6e9] [.theme-sepia_&]:text-[#43342a] print:!bg-white print:!text-black";
@@ -93,11 +95,26 @@ export default function PageCanvas({ editor, onPageMetrics, children }: PageCanv
   const left = setup.marginLeftMm * PX_PER_MM;
   const right = setup.marginRightMm * PX_PER_MM;
   const contentHeight = Math.max(96, (heightMm - setup.marginTopMm - setup.marginBottomMm) * PX_PER_MM);
+  const pageHeight = heightMm * PX_PER_MM;
+  const pageStride = pageHeight + PAGE_GAP;
+  const columns = paged ? Math.min(3, Math.max(1, setup.columns)) : 1;
+  const separated = paged && columns === 1;
 
   const sheetRef = useRef<HTMLDivElement>(null);
   const flowRef = useRef<HTMLDivElement>(null);
   const [metrics, setMetrics] = useState({ current: 1, total: 1 });
   const [sheetHeight, setSheetHeight] = useState(0);
+
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    editor.commands.setPaginationConfig({
+      enabled: separated,
+      pageHeight,
+      marginTop: top,
+      marginBottom: bottom,
+      pageGap: PAGE_GAP,
+    });
+  }, [editor, separated, pageHeight, top, bottom]);
 
   useEffect(() => {
     const sheet = sheetRef.current;
@@ -108,14 +125,25 @@ export default function PageCanvas({ editor, onPageMetrics, children }: PageCanv
     const measure = () => {
       frame = 0;
       // offset/scroll sizes ignore the zoom transform.
-      const total = Math.max(1, Math.ceil((flow.scrollHeight - 1) / contentHeight));
+      let total = Math.max(1, Math.ceil((flow.scrollHeight - 1) / contentHeight));
+      if (separated) {
+        // Spacers cover trailing page breaks; the flow height covers blocks taller than a page.
+        const spacers =
+          editor && !editor.isDestroyed ? paginationPluginKey.getState(editor.state)?.spacers : undefined;
+        total = Math.max(
+          1,
+          spacers?.[spacers.length - 1]?.nextPage ?? 1,
+          Math.ceil((top + flow.scrollHeight - 1) / pageStride),
+        );
+      }
       let current = 1;
       if (editor && !editor.isDestroyed) {
         try {
           const rect = flow.getBoundingClientRect();
           const ratio = rect.width / flow.offsetWidth || 1;
           const y = (editor.view.coordsAtPos(editor.state.selection.head).top - rect.top) / ratio;
-          current = Math.min(total, Math.max(1, Math.floor(y / contentHeight) + 1));
+          const index = separated ? Math.floor((y + top) / pageStride) : Math.floor(y / contentHeight);
+          current = Math.min(total, Math.max(1, index + 1));
         } catch {
           // The view is not laid out yet; the next resize or transaction retries.
         }
@@ -137,7 +165,7 @@ export default function PageCanvas({ editor, onPageMetrics, children }: PageCanv
       observer.disconnect();
       editor?.off("transaction", schedule);
     };
-  }, [editor, contentHeight]);
+  }, [editor, contentHeight, separated, top, pageStride]);
 
   const reportRef = useRef(onPageMetrics);
   reportRef.current = onPageMetrics;
@@ -147,71 +175,97 @@ export default function PageCanvas({ editor, onPageMetrics, children }: PageCanv
 
   const focusEnd = (event: MouseEvent<HTMLDivElement>) => {
     if (event.target !== event.currentTarget || event.button !== 0 || !editor?.isEditable) return;
+    // The wrapper's padding is the page margin; clicks there must not move the cursor.
+    const flow = flowRef.current?.getBoundingClientRect();
+    if (flow && (event.clientX < flow.left || event.clientX > flow.right || event.clientY < flow.top)) return;
     event.preventDefault();
     editor.commands.focus("end");
   };
 
-  const columns = paged ? Math.min(3, Math.max(1, setup.columns)) : 1;
   const pages = Array.from({ length: metrics.total }, (_, index) => index);
+  const totalCanvasHeight = metrics.total * pageHeight + (metrics.total - 1) * PAGE_GAP;
 
   const frameStyle: CSSProperties = paged
-    ? { width: pageWidth * scale }
-    : { width: "100%", maxWidth: PAGELESS_MAX_WIDTH * scale };
-  if (sheetHeight) frameStyle.height = sheetHeight * scale;
+    ? { width: pageWidth * scale, height: totalCanvasHeight * scale }
+    : {
+        width: "100%",
+        maxWidth: PAGELESS_MAX_WIDTH * scale,
+        height: sheetHeight ? sheetHeight * scale : undefined,
+      };
 
   const sheetStyle: CSSProperties = {
     width: paged ? pageWidth : `${100 / scale}%`,
-    padding: paged ? `${top}px ${right}px ${bottom}px ${left}px` : "64px 56px",
+    height: paged ? totalCanvasHeight : undefined,
     transform: scale === 1 ? undefined : `scale(${scale})`,
     transformOrigin: "top left",
   };
+  const sheetClass = paged
+    ? "bg-transparent text-slate-800 shadow-none dark:text-slate-100 [.theme-sepia_&]:text-[#43342a] print:!text-black"
+    : `shadow-lg ${PAPER}`;
 
-  const cropBase = "pointer-events-none absolute border-slate-400 dark:border-slate-500 print:hidden";
+  const cropBase = "absolute border-slate-400 dark:border-slate-500";
   const cropSize = { width: CROP_SIZE, height: CROP_SIZE };
   const cropOffset = { top: top - CROP_GAP, bottom: bottom - CROP_GAP, left: left - CROP_GAP, right: right - CROP_GAP };
 
   return (
-    <div className="relative min-h-0 min-w-0 flex-1 overflow-auto bg-[#e5e7eb] dark:bg-[#111827] [.theme-sepia_&]:bg-[#e9e0cf] print:overflow-visible print:!bg-white">
-      <div className={`${paged ? "w-max min-w-full p-8" : "w-full p-4"} print:p-0`}>
+    <div className="relative min-h-0 min-w-0 flex-1 overflow-auto bg-[#e5e7eb] dark:bg-[#111827] [.theme-sepia_&]:bg-[#e9e0cf] print:!overflow-visible print:!bg-white">
+      <div className={`${paged ? "w-max min-w-full p-8" : "w-full p-4"} print:!w-full print:!min-w-0 print:!p-0`}>
         <div className="relative mx-auto print:!h-auto print:!w-auto print:!max-w-none" style={frameStyle}>
           <div
             ref={sheetRef}
-            className={`absolute left-0 top-0 shadow-lg print:!static print:!transform-none print:shadow-none ${PAPER}`}
+            className={`absolute left-0 top-0 print:!static print:!h-auto print:!transform-none print:shadow-none ${sheetClass}`}
             style={sheetStyle}
           >
-            {paged && setup.watermarkText && (
-              <div aria-hidden className="pointer-events-none absolute inset-0 select-none overflow-hidden">
+            {paged && (
+              <div
+                aria-hidden
+                className="ddoocs-page-sheet-bg pointer-events-none absolute inset-0 z-0 select-none print:hidden"
+              >
                 {pages.map((page) => (
                   <div
                     key={page}
-                    className="absolute left-1/2 -translate-x-1/2 -translate-y-1/2 -rotate-45 whitespace-nowrap text-7xl font-bold opacity-10"
-                    style={{ top: top + (page + 0.5) * contentHeight }}
+                    className={`absolute inset-x-0 overflow-hidden shadow-[0_2px_10px_rgba(15,23,42,0.10),0_0_0_1px_rgba(15,23,42,0.06)] dark:shadow-[0_2px_12px_rgba(0,0,0,0.45)] ${PAPER}`}
+                    style={{ top: page * pageStride, height: pageHeight }}
                   >
-                    {setup.watermarkText}
+                    {setup.watermarkText && (
+                      <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 -rotate-45 whitespace-nowrap text-7xl font-bold opacity-10">
+                        {setup.watermarkText}
+                      </div>
+                    )}
+                    {(setup.pageBorder === "thin" || setup.pageBorder === "double") && (
+                      <div
+                        className={`absolute border-slate-700 dark:border-slate-300 ${
+                          setup.pageBorder === "double" ? "border-4 border-double" : "border"
+                        }`}
+                        style={{
+                          top: Math.max(0, top - BORDER_GAP),
+                          bottom: Math.max(0, bottom - BORDER_GAP),
+                          left: Math.max(0, left - BORDER_GAP),
+                          right: Math.max(0, right - BORDER_GAP),
+                        }}
+                      />
+                    )}
+                    {setup.showCropMarks && (
+                      <>
+                        <span className={`${cropBase} border-l border-t`} style={{ ...cropSize, top: cropOffset.top, left: cropOffset.left }} />
+                        <span className={`${cropBase} border-r border-t`} style={{ ...cropSize, top: cropOffset.top, right: cropOffset.right }} />
+                        <span className={`${cropBase} border-b border-l`} style={{ ...cropSize, bottom: cropOffset.bottom, left: cropOffset.left }} />
+                        <span className={`${cropBase} border-b border-r`} style={{ ...cropSize, bottom: cropOffset.bottom, right: cropOffset.right }} />
+                      </>
+                    )}
+                    <span className="absolute right-2 top-1.5 text-[10px] text-slate-400">{page + 1}쪽</span>
                   </div>
                 ))}
               </div>
             )}
 
-            {paged && (setup.pageBorder === "thin" || setup.pageBorder === "double") && (
-              <div
-                aria-hidden
-                className={`pointer-events-none absolute border-slate-700 dark:border-slate-300 ${
-                  setup.pageBorder === "double" ? "border-4 border-double" : "border"
-                }`}
-                style={{
-                  top: Math.max(0, top - BORDER_GAP),
-                  bottom: Math.max(0, bottom - BORDER_GAP),
-                  left: Math.max(0, left - BORDER_GAP),
-                  right: Math.max(0, right - BORDER_GAP),
-                }}
-              />
-            )}
-
             {/* The body stays at this tree position in both layouts so the editor never remounts. */}
             <div
-              className="relative cursor-text"
-              style={{ minHeight: paged ? metrics.total * contentHeight : "60vh" }}
+              className="relative z-10 cursor-text print:!min-h-0 print:!p-0"
+              style={{
+                padding: paged ? `${top}px ${right}px ${bottom}px ${left}px` : "64px 56px",
+                minHeight: paged ? totalCanvasHeight : "60vh",
+              }}
               onMouseDown={focusEnd}
             >
               <div ref={flowRef} className="flow-root">
@@ -224,65 +278,54 @@ export default function PageCanvas({ editor, onPageMetrics, children }: PageCanv
             </div>
 
             {paged && (
-              <>
-                <div
-                  className="absolute top-0 flex flex-col justify-start overflow-hidden"
-                  style={{ left, right, height: Math.max(20, top), paddingTop: Math.min(setup.headerMm * PX_PER_MM, Math.max(0, top - 20)) }}
-                >
-                  <MarginText
-                    key={activeTab.id}
-                    label="머리말"
-                    value={setup.headerText}
-                    locked={locked}
-                    onCommit={(headerText) => updatePageSetup({ headerText }, activeTab.id)}
-                  />
-                </div>
-
-                <div
-                  className="absolute bottom-0 flex flex-col justify-end overflow-hidden"
-                  style={{
-                    left,
-                    right,
-                    height: Math.max(36, bottom),
-                    paddingBottom: Math.min(setup.footerMm * PX_PER_MM, Math.max(0, bottom - 36)),
-                  }}
-                >
-                  <MarginText
-                    key={activeTab.id}
-                    label="꼬리말"
-                    value={setup.footerText}
-                    locked={locked}
-                    onCommit={(footerText) => updatePageSetup({ footerText }, activeTab.id)}
-                  />
-                  {setup.showPageNumbers && (
-                    <div className="select-none text-center text-xs text-slate-500 dark:text-slate-400">
-                      {formatPageNumber(setup.pageNumberFormat, metrics.total, metrics.total)}
+              <div className="ddoocs-margin-overlay pointer-events-none absolute inset-0 z-20 print:hidden">
+                {pages.map((page) => (
+                  <Fragment key={page}>
+                    <div
+                      className="pointer-events-auto absolute flex flex-col justify-start overflow-hidden"
+                      style={{
+                        top: page * pageStride,
+                        left,
+                        right,
+                        height: Math.max(20, top),
+                        paddingTop: Math.min(setup.headerMm * PX_PER_MM, Math.max(0, top - 20)),
+                      }}
+                    >
+                      <MarginText
+                        key={activeTab.id}
+                        label="머리말"
+                        value={setup.headerText}
+                        locked={locked}
+                        onCommit={(headerText) => updatePageSetup({ headerText }, activeTab.id)}
+                      />
                     </div>
-                  )}
-                </div>
 
-                {setup.showCropMarks && (
-                  <div aria-hidden>
-                    <span className={`${cropBase} border-l border-t`} style={{ ...cropSize, top: cropOffset.top, left: cropOffset.left }} />
-                    <span className={`${cropBase} border-r border-t`} style={{ ...cropSize, top: cropOffset.top, right: cropOffset.right }} />
-                    <span className={`${cropBase} border-b border-l`} style={{ ...cropSize, bottom: cropOffset.bottom, left: cropOffset.left }} />
-                    <span className={`${cropBase} border-b border-r`} style={{ ...cropSize, bottom: cropOffset.bottom, right: cropOffset.right }} />
-                  </div>
-                )}
-
-                {pages.slice(1).map((page) => (
-                  <div
-                    key={page}
-                    aria-hidden
-                    className="pointer-events-none absolute inset-x-0 flex -translate-y-1/2 select-none items-center gap-2 text-[10px] text-slate-400 print:hidden"
-                    style={{ top: top + page * contentHeight }}
-                  >
-                    <span className="flex-1 border-t border-dashed border-slate-300 dark:border-slate-600" />
-                    <span>— {page}쪽 —</span>
-                    <span className="flex-1 border-t border-dashed border-slate-300 dark:border-slate-600" />
-                  </div>
+                    <div
+                      className="pointer-events-auto absolute flex flex-col justify-end overflow-hidden"
+                      style={{
+                        top: page * pageStride + pageHeight - bottom,
+                        left,
+                        right,
+                        height: Math.max(36, bottom),
+                        paddingBottom: Math.min(setup.footerMm * PX_PER_MM, Math.max(0, bottom - 36)),
+                      }}
+                    >
+                      <MarginText
+                        key={activeTab.id}
+                        label="꼬리말"
+                        value={setup.footerText}
+                        locked={locked}
+                        onCommit={(footerText) => updatePageSetup({ footerText }, activeTab.id)}
+                      />
+                      {setup.showPageNumbers && (
+                        <div className="select-none text-center text-xs text-slate-500 dark:text-slate-400">
+                          {formatPageNumber(setup.pageNumberFormat, page + 1, metrics.total)}
+                        </div>
+                      )}
+                    </div>
+                  </Fragment>
                 ))}
-              </>
+              </div>
             )}
           </div>
         </div>
