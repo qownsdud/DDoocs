@@ -1,6 +1,6 @@
 {
   "name": "ddoocs-studio",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "DDoocs Studio — HTML, PDF, DOC, DOCX, HWP, HWPX 통합 문서 편집기",
   "main": "main.cjs",
   "author": "qownsdud",

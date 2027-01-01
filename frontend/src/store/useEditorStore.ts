@@ -456,7 +456,7 @@ function restoreSnapshot(snapshotId: string): void {
 /** Leaves `blocks` untouched so the block editor does not reload. */
 function updateRawHtml(tabId: string, rawHtml: string): void {
   const target = findTab(tabId);
-  // A late flush (e.g. iframe unmount) must not bring rawHtml back after conversion.
+  // A late flush (e.g. iframe unmount) must not turn a block document into a raw HTML one.
   if (!target || target.doc.rawHtml == null) return;
   patchTab(tabId, (tab) => ({
     ...tab,
@@ -465,41 +465,12 @@ function updateRawHtml(tabId: string, rawHtml: string): void {
   }));
 }
 
-/** Parses the raw HTML into the block document, keeping the original as a snapshot. */
-async function convertRawHtmlToStandard(tabId?: string, overrideHtml?: string): Promise<void> {
-  const tab = findTab(tabId);
-  if (!tab) return;
-  const html = overrideHtml ?? tab.doc.rawHtml;
-  if (!html) return;
-  if (overrideHtml !== undefined && overrideHtml !== tab.doc.rawHtml) updateRawHtml(tab.id, overrideHtml);
-  pushSnapshot(tab.id, "원본 HTML 변환 전 백업");
-
-  const response = await postJson("/api/documents/parse-html", { html, title: tab.doc.metadata.title });
-  const parsed = (await response.json()) as DDoocsDocument;
-  const latest = findTab(tab.id);
-  if (!latest) return;
-  if (latest.doc.rawHtml !== html) {
-    showToast("변환 중 문서가 수정되어 변환을 취소했습니다. 다시 시도해 주세요.", "info");
-    return;
-  }
-  patchTab(tab.id, (current) => ({
-    ...current,
-    doc: {
-      ...parsed,
-      rawHtml: null,
-      metadata: {
-        ...parsed.metadata,
-        title: current.doc.metadata.title || parsed.metadata.title,
-        author: current.doc.metadata.author || parsed.metadata.author,
-        sourceFormat: current.doc.metadata.sourceFormat || "html",
-        modifiedAt: now(),
-      },
-      comments: current.doc.comments,
-    },
-    tiptapJson: undefined,
-    dirty: true,
+/** Aligns the ruler with the page setup found in loaded HTML, without marking the tab dirty. */
+function syncDetectedPageSetup(tabId: string, partial: Partial<PageSetup>): void {
+  patchTab(tabId, (tab) => ({
+    ...tab,
+    doc: { ...tab.doc, pageSetup: { ...tab.doc.pageSetup, ...partial } },
   }));
-  showToast("표준 문서 편집 모드로 변환했습니다. 버전 기록에서 원본 HTML을 복원할 수 있습니다.", "success");
 }
 
 /* -------------------------------- Comments -------------------------------- */
@@ -822,7 +793,7 @@ const actions = {
   updateDocument,
   updatePageSetup,
   updateRawHtml,
-  convertRawHtmlToStandard,
+  syncDetectedPageSetup,
   saveSnapshot,
   restoreSnapshot,
   togglePinRecent,

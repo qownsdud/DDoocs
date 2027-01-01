@@ -7,6 +7,9 @@
  * - Image actions (edit modal, alignment, width presets)
  * - Table actions (merge/split, insert/delete row & col, insert paragraph before/after, border presets, delete table)
  * - General text / selection actions (char shape, para shape, link, comment, clear formatting)
+ *
+ * Tiptap documents are handled through `editor`, HTML documents (inside the iframe)
+ * through `htmlController` and the `externalMenu` event it reports.
  */
 import type { Editor } from "@tiptap/core";
 import type {} from "@tiptap/extension-link";
@@ -17,6 +20,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { insertParagraphAroundTable, type TableBorderPreset } from "../extensions/EnhancedTable";
 import { useEditorStore } from "../store/useEditorStore";
+import type { HtmlContextMenuEvent, HtmlEditorController } from "../types/htmlEditor";
 import type { MenuModalName } from "./MenuBar";
 
 export interface ContextMenuProps {
@@ -24,6 +28,9 @@ export interface ContextMenuProps {
   onOpenModal: (name: MenuModalName) => void;
   onApplyBorderPreset: (preset: TableBorderPreset) => void;
   onAddComment: () => void;
+  htmlController?: HtmlEditorController | null;
+  externalMenu?: HtmlContextMenuEvent | null;
+  onCloseExternal?: () => void;
 }
 
 export interface ContextMenuState {
@@ -85,10 +92,27 @@ function selectionCovers(state: EditorState, pos: number): boolean {
   return !selection.empty && pos >= selection.from && pos <= selection.to;
 }
 
-export default function ContextMenu({ editor, onOpenModal, onApplyBorderPreset, onAddComment }: ContextMenuProps) {
+export default function ContextMenu({
+  editor,
+  onOpenModal,
+  onApplyBorderPreset,
+  onAddComment,
+  htmlController = null,
+  externalMenu = null,
+  onCloseExternal,
+}: ContextMenuProps) {
   const { editorMode, showToast } = useEditorStore();
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const activeMenu: ContextMenuState | null = htmlController ? externalMenu : menu;
+
+  const close = () => {
+    if (htmlController) onCloseExternal?.();
+    else setMenu(null);
+  };
+  // Latest `close` for the window listeners, which are bound once per opening.
+  const closeRef = useRef(close);
+  closeRef.current = close;
 
   useEffect(() => {
     if (!editor) return;
@@ -145,93 +169,198 @@ export default function ContextMenu({ editor, onOpenModal, onApplyBorderPreset, 
     return () => dom.removeEventListener("contextmenu", onContextMenu);
   }, [editor]);
 
-  const open = menu !== null;
+  const open = activeMenu !== null;
   useEffect(() => {
     if (!open) return;
-    const close = () => setMenu(null);
+    const dismiss = () => closeRef.current();
     const onOutside = (event: Event) => {
-      if (!(event.target instanceof Node) || !menuRef.current?.contains(event.target)) close();
+      if (!(event.target instanceof Node) || !menuRef.current?.contains(event.target)) dismiss();
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
-      close();
+      dismiss();
+      htmlController?.focus();
     };
     window.addEventListener("pointerdown", onOutside, true);
     window.addEventListener("scroll", onOutside, true);
     window.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("blur", close);
-    window.addEventListener("resize", close);
+    window.addEventListener("blur", dismiss);
+    window.addEventListener("resize", dismiss);
     return () => {
       window.removeEventListener("pointerdown", onOutside, true);
       window.removeEventListener("scroll", onOutside, true);
       window.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("blur", close);
-      window.removeEventListener("resize", close);
+      window.removeEventListener("blur", dismiss);
+      window.removeEventListener("resize", dismiss);
     };
-  }, [open]);
+  }, [open, htmlController]);
 
   // Clamped before paint so the menu never leaves the viewport.
   useLayoutEffect(() => {
     const el = menuRef.current;
-    if (!el || !menu) return;
+    if (!el || !activeMenu) return;
     const margin = 4;
-    el.style.left = `${Math.max(margin, Math.min(menu.x, window.innerWidth - el.offsetWidth - margin))}px`;
-    el.style.top = `${Math.max(margin, Math.min(menu.y, window.innerHeight - el.offsetHeight - margin))}px`;
-  }, [menu]);
+    el.style.left = `${Math.max(margin, Math.min(activeMenu.x, window.innerWidth - el.offsetWidth - margin))}px`;
+    el.style.top = `${Math.max(margin, Math.min(activeMenu.y, window.innerHeight - el.offsetHeight - margin))}px`;
+    // Key presses inside the iframe never reach this window, so Escape needs the focus here.
+    if (htmlController) el.focus({ preventScroll: true });
+  }, [activeMenu, htmlController]);
 
-  if (!editor || !menu) return null;
+  if (!activeMenu) return null;
 
-  const chain = () => editor.chain().focus();
   const readOnly = editorMode === "view";
+  const { href, hasSelection } = activeMenu;
 
-  const copyOrCut = (command: "copy" | "cut") => {
-    editor.view.focus();
-    document.execCommand(command);
-  };
-  const paste = async () => {
+  const copyHref = async (url: string) => {
     try {
-      const text = await navigator.clipboard.readText();
-      if (editor.isDestroyed || !text) return;
-      editor.view.focus();
-      editor.view.pasteText(text);
-    } catch {
-      showToast("클립보드를 읽을 수 없습니다. Ctrl+V를 사용하세요.", "error");
-    }
-  };
-  const copyHref = async (href: string) => {
-    try {
-      await navigator.clipboard.writeText(href);
+      await navigator.clipboard.writeText(url);
       showToast("링크 주소를 복사했습니다.", "success");
     } catch {
       showToast("클립보드에 복사할 수 없습니다.", "error");
     }
   };
-  const openHref = (href: string) => {
-    const url = safeHref(href);
+  const openHref = (raw: string) => {
+    const url = safeHref(raw);
     if (url) window.open(url, "_blank", "noopener,noreferrer");
     else showToast("열 수 없는 링크 주소입니다.", "error");
   };
+  const pasteFailed = () => showToast("클립보드를 읽을 수 없습니다. Ctrl+V를 사용하세요.", "error");
 
-  const copyItem: Item = { label: "복사", shortcut: "Ctrl+C", disabled: !menu.hasSelection, run: () => copyOrCut("copy") };
-  const sections: Item[][] = [];
-  const { href } = menu;
+  const htmlSections = (controller: HtmlEditorController): Item[][] => {
+    const exec = (command: string) => () => {
+      controller.exec(command);
+    };
+    const copyItem: Item = { label: "복사", shortcut: "Ctrl+C", disabled: !hasSelection, run: exec("copy") };
+    const sections: Item[][] = [];
 
-  if (readOnly) {
-    sections.push([copyItem, { label: "모두 선택", shortcut: "Ctrl+A", run: () => chain().selectAll().run() }]);
+    if (readOnly) {
+      sections.push([copyItem, { label: "모두 선택", shortcut: "Ctrl+A", run: exec("selectAll") }]);
+      if (href !== null) {
+        sections.push([
+          { label: "링크 열기", run: () => openHref(href) },
+          { label: "링크 주소 복사", run: () => void copyHref(href) },
+        ]);
+      }
+      return sections;
+    }
+
+    const sel = controller.getSelectionState();
+    const inImage = activeMenu.kind === "image";
+
+    sections.push([
+      { label: "잘라내기", shortcut: "Ctrl+X", disabled: !hasSelection, run: exec("cut") },
+      copyItem,
+      {
+        label: "서식 없이 붙여넣기",
+        shortcut: "Ctrl+Shift+V",
+        run: () =>
+          void navigator.clipboard.readText().then((text) => {
+            if (text) controller.pastePlainText(text);
+          }, pasteFailed),
+      },
+    ]);
+
     if (href !== null) {
       sections.push([
         { label: "링크 열기", run: () => openHref(href) },
+        { label: "링크 편집...", run: () => onOpenModal("link") },
         { label: "링크 주소 복사", run: () => void copyHref(href) },
+        { label: "링크 해제", run: () => controller.unlink() },
       ]);
     }
-  } else {
-    const inImage = editor.isActive("resizableImage");
-    const inTable = editor.isActive("table");
+
+    if (inImage) {
+      const align = (value: "left" | "center" | "right") => () => controller.updateActiveImage({ align: value });
+      const resize = (widthMm: number) => () => controller.updateActiveImage({ widthMm });
+      sections.push(
+        [{ label: "이미지 크기·캡션 설정...", run: () => onOpenModal("image") }],
+        [
+          { label: "정렬: 왼쪽", run: align("left") },
+          { label: "정렬: 가운데", run: align("center") },
+          { label: "정렬: 오른쪽", run: align("right") },
+        ],
+        [
+          { label: "너비: 25% (42mm)", run: resize(42) },
+          { label: "너비: 50% (85mm)", run: resize(85) },
+          { label: "너비: 100% (170mm)", run: resize(170) },
+        ],
+      );
+    }
+
+    if (activeMenu.kind === "table" || sel.inTable) {
+      sections.push(
+        [
+          { label: "셀 합치기", shortcut: "M", disabled: !sel.canMergeCells, run: () => controller.mergeCells() },
+          { label: "셀 나누기", shortcut: "S", disabled: !sel.canSplitCell, run: () => controller.splitCell() },
+        ],
+        [
+          { label: "위에 줄 추가", run: () => controller.addRowBefore() },
+          { label: "아래에 줄 추가", run: () => controller.addRowAfter() },
+          { label: "왼쪽에 칸 추가", run: () => controller.addColumnBefore() },
+          { label: "오른쪽에 칸 추가", run: () => controller.addColumnAfter() },
+          { label: "줄 삭제", run: () => controller.deleteRow() },
+          { label: "칸 삭제", run: () => controller.deleteColumn() },
+        ],
+        [
+          { label: "표 위에 빈 문단 삽입", run: () => controller.insertParagraphAroundTable("before") },
+          { label: "표 아래에 빈 문단 삽입", run: () => controller.insertParagraphAroundTable("after") },
+        ],
+        BORDER_ITEMS.map(({ preset, label }) => ({ label, run: () => onApplyBorderPreset(preset) })),
+        [{ label: "표 삭제", run: () => controller.deleteTable() }],
+      );
+    }
+
+    if (!inImage) {
+      const items: Item[] = [
+        { label: "글자 모양...", run: () => onOpenModal("charShape") },
+        { label: "문단 모양...", run: () => onOpenModal("paraShape") },
+      ];
+      if (href === null) items.push({ label: "링크 삽입...", shortcut: "Ctrl+K", run: () => onOpenModal("link") });
+      if (hasSelection) items.push({ label: "메모 달기", shortcut: "Ctrl+Alt+M", run: onAddComment });
+      items.push({ label: "서식 지우기", run: () => controller.clearFormatting() });
+      sections.push(items);
+    }
+    return sections;
+  };
+
+  const tiptapSections = (current: Editor): Item[][] => {
+    const chain = () => current.chain().focus();
+    const copyOrCut = (command: "copy" | "cut") => {
+      current.view.focus();
+      document.execCommand(command);
+    };
+    const paste = async () => {
+      try {
+        const text = await navigator.clipboard.readText();
+        if (current.isDestroyed || !text) return;
+        current.view.focus();
+        current.view.pasteText(text);
+      } catch {
+        pasteFailed();
+      }
+    };
+
+    const copyItem: Item = { label: "복사", shortcut: "Ctrl+C", disabled: !hasSelection, run: () => copyOrCut("copy") };
+    const sections: Item[][] = [];
+
+    if (readOnly) {
+      sections.push([copyItem, { label: "모두 선택", shortcut: "Ctrl+A", run: () => chain().selectAll().run() }]);
+      if (href !== null) {
+        sections.push([
+          { label: "링크 열기", run: () => openHref(href) },
+          { label: "링크 주소 복사", run: () => void copyHref(href) },
+        ]);
+      }
+      return sections;
+    }
+
+    const inImage = current.isActive("resizableImage");
+    const inTable = current.isActive("table");
 
     sections.push([
-      { label: "잘라내기", shortcut: "Ctrl+X", disabled: !menu.hasSelection, run: () => copyOrCut("cut") },
+      { label: "잘라내기", shortcut: "Ctrl+X", disabled: !hasSelection, run: () => copyOrCut("cut") },
       copyItem,
       { label: "붙여넣기", shortcut: "Ctrl+V", run: () => void paste() },
       { label: "서식 없이 붙여넣기", shortcut: "Ctrl+Shift+V", run: () => void paste() },
@@ -247,7 +376,7 @@ export default function ContextMenu({ editor, onOpenModal, onApplyBorderPreset, 
     }
 
     if (inImage) {
-      const { widthMm, heightMm } = editor.getAttributes("resizableImage");
+      const { widthMm, heightMm } = current.getAttributes("resizableImage");
       const align = (value: string) => () => chain().updateAttributes("resizableImage", { align: value }).run();
       const resize = (next: number) => () =>
         chain()
@@ -274,8 +403,8 @@ export default function ContextMenu({ editor, onOpenModal, onApplyBorderPreset, 
     if (inTable) {
       sections.push(
         [
-          { label: "셀 합치기", shortcut: "M", disabled: !editor.can().mergeCells(), run: () => chain().mergeCells().run() },
-          { label: "셀 나누기", shortcut: "S", disabled: !editor.can().splitCell(), run: () => chain().splitCell().run() },
+          { label: "셀 합치기", shortcut: "M", disabled: !current.can().mergeCells(), run: () => chain().mergeCells().run() },
+          { label: "셀 나누기", shortcut: "S", disabled: !current.can().splitCell(), run: () => chain().splitCell().run() },
         ],
         [
           { label: "위에 줄 추가", run: () => chain().addRowBefore().run() },
@@ -286,8 +415,8 @@ export default function ContextMenu({ editor, onOpenModal, onApplyBorderPreset, 
           { label: "칸 삭제", run: () => chain().deleteColumn().run() },
         ],
         [
-          { label: "표 위에 빈 문단 삽입", run: () => insertParagraphAroundTable(editor, "before") },
-          { label: "표 아래에 빈 문단 삽입", run: () => insertParagraphAroundTable(editor, "after") },
+          { label: "표 위에 빈 문단 삽입", run: () => insertParagraphAroundTable(current, "before") },
+          { label: "표 아래에 빈 문단 삽입", run: () => insertParagraphAroundTable(current, "after") },
         ],
         BORDER_ITEMS.map(({ preset, label }) => ({ label, run: () => onApplyBorderPreset(preset) })),
         [{ label: "표 삭제", run: () => chain().deleteTable().run() }],
@@ -300,7 +429,7 @@ export default function ContextMenu({ editor, onOpenModal, onApplyBorderPreset, 
         { label: "문단 모양...", run: () => onOpenModal("paraShape") },
       ];
       if (href === null) items.push({ label: "링크 삽입...", shortcut: "Ctrl+K", run: () => onOpenModal("link") });
-      if (menu.hasSelection) items.push({ label: "메모 달기", shortcut: "Ctrl+Alt+M", run: onAddComment });
+      if (hasSelection) items.push({ label: "메모 달기", shortcut: "Ctrl+Alt+M", run: onAddComment });
       items.push({
         label: "서식 지우기",
         run: () => {
@@ -311,44 +440,68 @@ export default function ContextMenu({ editor, onOpenModal, onApplyBorderPreset, 
       });
       sections.push(items);
     }
-  }
+    return sections;
+  };
+
+  let sections: Item[][];
+  if (htmlController) sections = htmlSections(htmlController);
+  else if (editor) sections = tiptapSections(editor);
+  else return null;
 
   return createPortal(
-    <div
-      ref={menuRef}
-      role="menu"
-      aria-label="편집 메뉴"
-      onContextMenu={(event) => event.preventDefault()}
-      // Keeps the editor selection while using the menu.
-      onMouseDown={(event) => event.preventDefault()}
-      className="fixed z-50 max-h-[calc(100vh-8px)] w-60 overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 text-xs text-slate-700 shadow-xl print:hidden dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 [.theme-sepia_&]:border-[#d9ccab] [.theme-sepia_&]:bg-[#f4ecd8] [.theme-sepia_&]:text-[#43342a]"
-      style={{ left: menu.x, top: menu.y }}
-    >
-      {sections.map((items, index) => (
+    <>
+      {/* Clicks inside the iframe never reach this window; the backdrop catches them. */}
+      {htmlController && (
         <div
-          key={index}
-          role="group"
-          className="border-t border-slate-200 py-0.5 first:border-t-0 dark:border-slate-700 [.theme-sepia_&]:border-[#d9ccab]"
-        >
-          {items.map((item) => (
-            <button
-              key={item.label}
-              type="button"
-              role="menuitem"
-              disabled={item.disabled}
-              onClick={() => {
-                setMenu(null);
-                item.run();
-              }}
-              className="flex w-full items-center justify-between gap-4 px-3 py-1 text-left enabled:hover:bg-slate-100 disabled:cursor-default disabled:opacity-40 dark:enabled:hover:bg-slate-700 [.theme-sepia_&]:enabled:hover:bg-[#e9dfc6]"
-            >
-              <span>{item.label}</span>
-              {item.shortcut && <span className="text-[10px] text-slate-400">{item.shortcut}</span>}
-            </button>
-          ))}
-        </div>
-      ))}
-    </div>,
+          aria-hidden
+          className="fixed inset-0 z-40 print:hidden"
+          onMouseDown={(event) => event.preventDefault()}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            close();
+          }}
+        />
+      )}
+      <div
+        ref={menuRef}
+        role="menu"
+        aria-label="편집 메뉴"
+        tabIndex={-1}
+        onContextMenu={(event) => event.preventDefault()}
+        // Keeps the editor selection while using the menu.
+        onMouseDown={(event) => event.preventDefault()}
+        className="fixed z-50 max-h-[calc(100vh-8px)] w-60 overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 text-xs text-slate-700 shadow-xl outline-none print:hidden dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 [.theme-sepia_&]:border-[#d9ccab] [.theme-sepia_&]:bg-[#f4ecd8] [.theme-sepia_&]:text-[#43342a]"
+        style={{ left: activeMenu.x, top: activeMenu.y }}
+      >
+        {sections.map((items, index) => (
+          <div
+            key={index}
+            role="group"
+            className="border-t border-slate-200 py-0.5 first:border-t-0 dark:border-slate-700 [.theme-sepia_&]:border-[#d9ccab]"
+          >
+            {items.map((item) => (
+              <button
+                key={item.label}
+                type="button"
+                role="menuitem"
+                disabled={item.disabled}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  close();
+                  // Hands the focus back to the iframe before the command runs.
+                  htmlController?.focus();
+                  item.run();
+                }}
+                className="flex w-full items-center justify-between gap-4 px-3 py-1 text-left enabled:hover:bg-slate-100 disabled:cursor-default disabled:opacity-40 dark:enabled:hover:bg-slate-700 [.theme-sepia_&]:enabled:hover:bg-[#e9dfc6]"
+              >
+                <span>{item.label}</span>
+                {item.shortcut && <span className="text-[10px] text-slate-400">{item.shortcut}</span>}
+              </button>
+            ))}
+          </div>
+        ))}
+      </div>
+    </>,
     document.body,
   );
 }

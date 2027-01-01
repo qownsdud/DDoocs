@@ -129,7 +129,11 @@ function removeCommentMark(editor: Editor, commentId: string): void {
   if (tr.docChanged) editor.view.dispatch(tr.setMeta("skipTrackChanges", true));
 }
 
-function CommentThread({ editor, comment }: { editor: Editor | null; comment: CommentNode }) {
+function CommentThread({
+  editor,
+  htmlController,
+  comment,
+}: RightSidebarProps & { comment: CommentNode }) {
   const { activeTab, updateDocument, replyComment, resolveComment, deleteComment } = useEditorStore();
   const [reply, setReply] = useState("");
 
@@ -145,11 +149,16 @@ function CommentThread({ editor, comment }: { editor: Editor | null; comment: Co
   const remove = () => {
     if (!window.confirm("이 댓글과 답글을 삭제할까요?")) return;
     // The editor goes first, so that its update cannot bring the mark back.
-    if (editor) removeCommentMark(editor, comment.id);
+    if (htmlController) htmlController.removeCommentMark(comment.id);
+    else if (editor) removeCommentMark(editor, comment.id);
     deleteComment(comment.id);
   };
 
   const jump = () => {
+    if (htmlController) {
+      htmlController.scrollToComment(comment.id);
+      return;
+    }
     if (!editor) return;
     const range = findCommentRange(editor.state.doc, comment.id);
     if (range) revealRange(editor, range.from, range.to);
@@ -205,16 +214,52 @@ function CommentThread({ editor, comment }: { editor: Editor | null; comment: Co
   );
 }
 
-function CommentsPanel({ editor }: RightSidebarProps) {
-  const { activeTab, editorMode, addComment, showToast } = useEditorStore();
+function CommentsPanel({ editor, htmlController }: RightSidebarProps) {
+  const { activeTab, editorMode, addComment, deleteComment, showToast } = useEditorStore();
   const [draft, setDraft] = useState("");
-  const locked = !editor || editorMode === "view";
-  const doc = editor?.state.doc;
-  const changes = useMemo(() => (doc ? collectChanges(doc) : []), [doc]);
+  const [, refresh] = useReducer((n: number) => n + 1, 0);
+  const locked = (!htmlController && !editor) || editorMode === "view";
+  const doc = htmlController ? undefined : editor?.state.doc;
+  const editorChanges = useMemo(() => (doc ? collectChanges(doc) : []), [doc]);
+  const changes = htmlController ? htmlController.getTrackedChanges() : editorChanges;
   const comments = activeTab.doc.comments;
 
+  useEffect(() => (htmlController ? htmlController.subscribe(refresh) : undefined), [htmlController]);
+
+  /** Accepts or rejects the tracked changes with the given keys. */
+  const resolve = (keys: string[], accept: boolean) => {
+    if (htmlController) {
+      htmlController.resolveTrackedChanges(keys, accept);
+      refresh();
+    } else if (editor) {
+      resolveChanges(editor, editorChanges.filter((change) => keys.includes(change.key)), accept);
+    }
+  };
+
+  const reveal = (key: string) => {
+    const range = editorChanges.find((change) => change.key === key)?.ranges[0];
+    if (editor && range) revealRange(editor, range.from, range.to);
+  };
+
   const submit = () => {
-    if (!editor || !draft.trim()) return;
+    if (!draft.trim()) return;
+    if (htmlController) {
+      if (!htmlController.getSelectionState().hasSelection) {
+        showToast("댓글을 달 텍스트를 먼저 선택하세요.", "info");
+        return;
+      }
+      const id = addComment(draft);
+      if (!id) return;
+      // A comment that could not be anchored is not kept.
+      if (!htmlController.addCommentMark(id)) {
+        deleteComment(id);
+        showToast("선택한 영역에는 댓글을 달 수 없습니다.", "error");
+        return;
+      }
+      setDraft("");
+      return;
+    }
+    if (!editor) return;
     const { from, to, empty } = editor.state.selection;
     if (empty) {
       showToast("댓글을 달 텍스트를 먼저 선택하세요.", "info");
@@ -254,56 +299,62 @@ function CommentsPanel({ editor }: RightSidebarProps) {
         {!comments.length && <p className={EMPTY}>댓글이 없습니다.</p>}
         <ul className="space-y-2">
           {comments.map((comment) => (
-            <CommentThread key={`${activeTab.id}-${comment.id}`} editor={editor} comment={comment} />
+            <CommentThread
+              key={`${activeTab.id}-${comment.id}`}
+              editor={editor}
+              htmlController={htmlController}
+              comment={comment}
+            />
           ))}
         </ul>
       </section>
 
       <section>
         <h3 className="mb-1 text-xs font-semibold">변경 내용 ({changes.length})</h3>
-        {changes.length > 0 && editor && (
+        {changes.length > 0 && (
           <div className="mb-2 grid grid-cols-2 gap-1">
-            <button type="button" disabled={locked} onClick={() => resolveChanges(editor, changes, true)} className={BUTTON}>
+            <button type="button" disabled={locked} onClick={() => resolve(changes.map((c) => c.key), true)} className={BUTTON}>
               <Check size={13} /> 전체 수락
             </button>
-            <button type="button" disabled={locked} onClick={() => resolveChanges(editor, changes, false)} className={BUTTON}>
+            <button type="button" disabled={locked} onClick={() => resolve(changes.map((c) => c.key), false)} className={BUTTON}>
               <X size={13} /> 전체 거절
             </button>
           </div>
         )}
         {!changes.length && <p className={EMPTY}>추적된 변경이 없습니다.</p>}
         <ul className="space-y-2">
-          {editor &&
-            changes.map((change) => (
-              <li key={change.key} className={CARD}>
-                <button
-                  type="button"
-                  title="본문에서 보기"
-                  onClick={() => revealRange(editor, change.ranges[0].from, change.ranges[0].to)}
-                  className="block w-full text-left"
+          {changes.map((change) => (
+            <li key={change.key} className={CARD}>
+              <button
+                type="button"
+                // The HTML controller has no way to scroll to a tracked change.
+                title={htmlController ? undefined : "본문에서 보기"}
+                disabled={Boolean(htmlController)}
+                onClick={() => reveal(change.key)}
+                className="block w-full text-left"
+              >
+                <span
+                  className={`mr-1 rounded px-1 text-[10px] font-semibold ${
+                    change.type === "insert"
+                      ? "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200"
+                      : "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200"
+                  }`}
                 >
-                  <span
-                    className={`mr-1 rounded px-1 text-[10px] font-semibold ${
-                      change.type === "insert"
-                        ? "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200"
-                        : "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200"
-                    }`}
-                  >
-                    {change.type === "insert" ? "추가" : "삭제"}
-                  </span>
-                  <span className="text-[10px] text-slate-400">{change.author ?? "알 수 없음"}</span>
-                  <span className="mt-1 line-clamp-3 break-words text-xs [overflow-wrap:anywhere]">{change.text}</span>
+                  {change.type === "insert" ? "추가" : "삭제"}
+                </span>
+                <span className="text-[10px] text-slate-400">{change.author ?? "알 수 없음"}</span>
+                <span className="mt-1 line-clamp-3 break-words text-xs [overflow-wrap:anywhere]">{change.text}</span>
+              </button>
+              <div className="mt-1 flex justify-end gap-1">
+                <button type="button" disabled={locked} onClick={() => resolve([change.key], true)} className={BUTTON}>
+                  수락
                 </button>
-                <div className="mt-1 flex justify-end gap-1">
-                  <button type="button" disabled={locked} onClick={() => resolveChanges(editor, [change], true)} className={BUTTON}>
-                    수락
-                  </button>
-                  <button type="button" disabled={locked} onClick={() => resolveChanges(editor, [change], false)} className={BUTTON}>
-                    거절
-                  </button>
-                </div>
-              </li>
-            ))}
+                <button type="button" disabled={locked} onClick={() => resolve([change.key], false)} className={BUTTON}>
+                  거절
+                </button>
+              </div>
+            </li>
+          ))}
         </ul>
       </section>
     </div>
@@ -742,12 +793,7 @@ export default function RightSidebar({ editor, htmlController = null }: RightSid
         </button>
       </div>
       <div className={`min-h-0 flex-1 overflow-y-auto ${rightSidebarTab === "pdf" ? "" : "p-3"}`}>
-        {rightSidebarTab === "comments" &&
-          (htmlController ? (
-            <p className={EMPTY}>댓글 기능은 표준 문서 편집 모드에서 지원합니다.</p>
-          ) : (
-            <CommentsPanel editor={editor} />
-          ))}
+        {rightSidebarTab === "comments" && <CommentsPanel editor={editor} htmlController={htmlController} />}
         {rightSidebarTab === "find" &&
           (htmlController ? <HtmlFindPanel htmlController={htmlController} /> : <FindPanel editor={editor} />)}
         {rightSidebarTab === "pdf" && <PdfPanel />}

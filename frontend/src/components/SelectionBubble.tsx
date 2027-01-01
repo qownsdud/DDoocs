@@ -10,13 +10,27 @@ import { CellSelection } from "@tiptap/pm/tables";
 import { BubbleMenu } from "@tiptap/react";
 import { Bold, Italic, Link as LinkIcon, MessageSquarePlus, Strikethrough, Underline } from "lucide-react";
 import { useEffect, useReducer, useRef, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { useEditorStore } from "../store/useEditorStore";
+import type { HtmlEditorController } from "../types/htmlEditor";
 import { safeHref } from "./ContextMenu";
 
 export interface SelectionBubbleProps {
   editor: Editor | null;
   onAddComment: () => void;
   onEditLink: () => void;
+  htmlController?: HtmlEditorController | null;
+}
+
+/** Computed styles report `rgb()`, while the swatches are hex. */
+function toHex(color: string | null): string | null {
+  if (!color) return null;
+  const match = /^rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)/i.exec(color);
+  if (!match) return color.toLowerCase();
+  return `#${match
+    .slice(1, 4)
+    .map((part) => Number(part).toString(16).padStart(2, "0"))
+    .join("")}`;
 }
 
 const TEXT_COLORS = ["#1f2937", "#dc2626", "#ea580c", "#16a34a", "#2563eb"];
@@ -101,7 +115,12 @@ function Dots({
 
 const Divider = () => <span aria-hidden className="mx-0.5 h-5 w-px bg-slate-200 dark:bg-slate-700" />;
 
-export default function SelectionBubble({ editor, onAddComment, onEditLink }: SelectionBubbleProps) {
+export default function SelectionBubble({
+  editor,
+  onAddComment,
+  onEditLink,
+  htmlController = null,
+}: SelectionBubbleProps) {
   const { editorMode, setRightSidebarTab, showToast } = useEditorStore();
   const [, rerender] = useReducer((n: number) => n + 1, 0);
   // `shouldShow` is bound once by the plugin, so it reads the mode through a ref.
@@ -115,6 +134,77 @@ export default function SelectionBubble({ editor, onAddComment, onEditLink }: Se
       editor.off("transaction", rerender);
     };
   }, [editor]);
+
+  useEffect(() => {
+    if (!htmlController) return;
+    rerender();
+    return htmlController.subscribe(rerender);
+  }, [htmlController]);
+
+  if (htmlController) {
+    const sel = htmlController.getSelectionState();
+    const rect = sel.selectionRect;
+    if (editorMode === "view" || !sel.hasSelection || !rect) return null;
+    const above = rect.top > 52;
+
+    return createPortal(
+      <div
+        role="toolbar"
+        aria-label="선택 영역 서식"
+        onMouseDown={(event) => event.preventDefault()}
+        style={{
+          left: Math.max(8, Math.min(rect.left + rect.width / 2, window.innerWidth - 8)),
+          top: above ? rect.top - 8 : rect.bottom + 8,
+          transform: above ? "translate(-50%, -100%)" : "translate(-50%, 0)",
+        }}
+        className="fixed z-40 flex w-max flex-col gap-1 rounded-lg border border-slate-200 bg-white p-1 text-slate-700 shadow-xl print:hidden dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+      >
+        <div className="flex items-center gap-0.5">
+          <Btn label="굵게" active={sel.bold} onClick={() => htmlController.exec("bold")}>
+            <Bold size={15} />
+          </Btn>
+          <Btn label="기울임" active={sel.italic} onClick={() => htmlController.exec("italic")}>
+            <Italic size={15} />
+          </Btn>
+          <Btn label="밑줄" active={sel.underline} onClick={() => htmlController.exec("underline")}>
+            <Underline size={15} />
+          </Btn>
+          <Btn label="취소선" active={sel.strikethrough} onClick={() => htmlController.exec("strikeThrough")}>
+            <Strikethrough size={15} />
+          </Btn>
+          <Divider />
+          <Btn label="링크 삽입" active={sel.activeLink !== null} onClick={onEditLink}>
+            <LinkIcon size={15} />
+          </Btn>
+          <Btn
+            label="댓글 달기"
+            onClick={() => {
+              onAddComment();
+              setRightSidebarTab("comments");
+            }}
+          >
+            <MessageSquarePlus size={15} />
+            댓글
+          </Btn>
+        </div>
+        <div className="flex items-center justify-between gap-3 px-1 pb-0.5">
+          <Dots
+            label="글자색"
+            colors={TEXT_COLORS}
+            current={toHex(sel.color)}
+            onPick={(color) => htmlController.setTextColor(color)}
+          />
+          <Dots
+            label="형광펜"
+            colors={HIGHLIGHT_COLORS}
+            current={toHex(sel.highlight)}
+            onPick={(color) => htmlController.setHighlightColor(color)}
+          />
+        </div>
+      </div>,
+      document.body,
+    );
+  }
 
   if (!editor) return null;
 

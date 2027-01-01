@@ -122,9 +122,16 @@ export default function StatusBar({
   const textAttrs: Record<string, any> = editor?.getAttributes("textStyle") ?? {};
   const blockAttrs: Record<string, any> =
     editor?.getAttributes(editor.isActive("heading") ? "heading" : "paragraph") ?? {};
-  const inTable = !!editor && isInTable(editor.state);
-  const cellStats =
-    editor && editor.state.selection instanceof CellSelection ? computeSelectedCellsStats(editor) : null;
+  const letterSpacing: number = htmlSel?.letterSpacingPct ?? textAttrs.letterSpacingPct ?? 0;
+  const charScale: number = htmlSel?.charScalePct ?? textAttrs.charScalePct ?? 100;
+  const lineHeight: number = htmlSel?.lineHeight ?? blockAttrs.lineHeight ?? 160;
+  const inTable = htmlSel ? htmlSel.inTable : !!editor && isInTable(editor.state);
+  const blockLevel = htmlSel ? htmlSel.f5Level : f5Level;
+  const cellStats = htmlSel
+    ? htmlSel.cellStats
+    : editor && editor.state.selection instanceof CellSelection
+      ? computeSelectedCellsStats(editor)
+      : null;
   const mode = MODES[editorMode];
 
   return (
@@ -188,32 +195,22 @@ export default function StatusBar({
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5">
-        {htmlController ? (
-          <span className="rounded bg-emerald-100 px-1.5 py-0.5 font-semibold text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300">
-            HTML 원본 비주얼
+        <span className={BADGE}>자간 {letterSpacing}%</span>
+        <span className={BADGE}>장평 {charScale}%</span>
+        <span className={BADGE}>줄간격 {lineHeight}%</span>
+        {inTable && (
+          <span
+            className={
+              blockLevel > 0 ? "rounded bg-blue-600 px-1.5 py-0.5 font-semibold text-white" : BADGE
+            }
+          >
+            F5 셀 블록{blockLevel > 0 ? ` ${blockLevel}단계` : ""}
           </span>
-        ) : (
-          <>
-            <span className={BADGE}>자간 {textAttrs.letterSpacingPct ?? 0}%</span>
-            <span className={BADGE}>장평 {textAttrs.charScalePct ?? 100}%</span>
-            <span className={BADGE}>줄간격 {blockAttrs.lineHeight ?? 160}%</span>
-            {inTable && (
-              <span
-                className={
-                  f5Level > 0
-                    ? "rounded bg-blue-600 px-1.5 py-0.5 font-semibold text-white"
-                    : BADGE
-                }
-              >
-                F5 셀 블록{f5Level > 0 ? ` ${f5Level}단계` : ""}
-              </span>
-            )}
-            {cellStats && (
-              <span className={`${BADGE} font-semibold`} title={`숫자 셀 ${cellStats.count}개`}>
-                SUM {format(cellStats.sum)}
-              </span>
-            )}
-          </>
+        )}
+        {cellStats && (
+          <span className={`${BADGE} font-semibold`} title={`숫자 셀 ${cellStats.count}개`}>
+            SUM {format(cellStats.sum)}
+          </span>
         )}
       </div>
 

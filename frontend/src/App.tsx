@@ -53,8 +53,14 @@ import { FontStyle } from "./extensions/FontStyle";
 import { Pagination } from "./extensions/Pagination";
 import { ParagraphStyle } from "./extensions/ParagraphStyle";
 import { isDesktopMode, useEditorStore } from "./store/useEditorStore";
-import { DEFAULT_TEXT_STYLE, FORMAT_LABELS, type DDoocsDocument, type DocumentFormat } from "./types/document";
-import type { HtmlEditorController } from "./types/htmlEditor";
+import {
+  DEFAULT_TEXT_STYLE,
+  FORMAT_LABELS,
+  type DDoocsDocument,
+  type DocumentFormat,
+  type PageSetup,
+} from "./types/document";
+import type { HtmlContextMenuEvent, HtmlEditorController } from "./types/htmlEditor";
 
 const DEBOUNCE_MS = 150;
 const INDENT_STEP_PT = 10;
@@ -291,6 +297,14 @@ function printInFrame(html: string): void {
   document.body.appendChild(frame);
 }
 
+const readAsDataUrl = (file: File) =>
+  new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+
 /** Reads image files as data URLs and inserts them at `pos`, or over the selection. */
 function insertImageFiles(
   editor: CoreEditor,
@@ -299,16 +313,10 @@ function insertImageFiles(
   isSameDocument: () => boolean,
   onError: () => void,
 ): Promise<void> {
-  const reads = files.map(
-    (file) =>
-      new Promise<{ type: string; attrs: { src: string; alt: string } }>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () =>
-          resolve({ type: "resizableImage", attrs: { src: String(reader.result), alt: file.name } });
-        reader.onerror = () => reject(reader.error);
-        reader.readAsDataURL(file);
-      }),
-  );
+  const reads = files.map(async (file) => ({
+    type: "resizableImage",
+    attrs: { src: await readAsDataUrl(file), alt: file.name },
+  }));
   return Promise.all(reads).then((nodes) => {
     // A document switch during the read must not receive the images.
     if (editor.isDestroyed || !editor.isEditable || !isSameDocument()) return;
@@ -389,9 +397,11 @@ export default function App() {
   const [htmlController, setHtmlController] = useState<HtmlEditorController | null>(null);
   const htmlControllerRef = useRef<HtmlEditorController | null>(null);
   htmlControllerRef.current = htmlController;
-  const [convertingHtml, setConvertingHtml] = useState(false);
-  const convertingRef = useRef(false);
   const isRawHtml = Boolean(activeTab.doc.rawHtml);
+  const [htmlContextMenu, setHtmlContextMenu] = useState<HtmlContextMenuEvent | null>(null);
+  const slashKeyHandlerRef = useRef<((key: "ArrowUp" | "ArrowDown" | "Enter" | "Escape") => boolean) | null>(null);
+  /** Page setup the raw HTML already reflects; only later changes are written into it. */
+  const userPageSetupRef = useRef<{ tabId: string; setup: PageSetup } | null>(null);
 
   const handleHtmlControllerReady = useCallback((controller: HtmlEditorController | null) => {
     htmlControllerRef.current = controller;
@@ -401,6 +411,20 @@ export default function App() {
   useEffect(() => {
     if (!isRawHtml || activeView !== "editor") setHtmlController(null);
   }, [isRawHtml, activeView]);
+
+  useEffect(() => {
+    setHtmlContextMenu(null);
+  }, [activeTab.id, activeView, isRawHtml]);
+
+  useEffect(() => {
+    if (!isRawHtml || !htmlController) return;
+    const setup = activeTab.doc.pageSetup;
+    const previous = userPageSetupRef.current;
+    userPageSetupRef.current = { tabId: activeTab.id, setup };
+    if (previous?.tabId === activeTab.id && JSON.stringify(previous.setup) !== JSON.stringify(setup)) {
+      htmlController.applyPageSetup(setup);
+    }
+  }, [isRawHtml, htmlController, activeTab.id, activeTab.doc.pageSetup]);
 
   /** Which tab and which `blocks` array the editor currently shows. */
   const loadedRef = useRef<{ tabId: string; blocks: unknown } | null>(null);
@@ -696,23 +720,6 @@ export default function App() {
     }
   }, [flush]);
 
-  const handleConvertToStandard = useCallback(async () => {
-    if (convertingRef.current) return;
-    const tab = storeRef.current.activeTab;
-    if (!tab.doc.rawHtml) return;
-    convertingRef.current = true;
-    setConvertingHtml(true);
-    try {
-      const latest = htmlControllerRef.current?.flush() ?? tab.doc.rawHtml;
-      await storeRef.current.convertRawHtmlToStandard(tab.id, latest);
-    } catch {
-      // The store already shows an error toast.
-    } finally {
-      convertingRef.current = false;
-      setConvertingHtml(false);
-    }
-  }, []);
-
   const handleHtmlShortcut = useCallback(
     (action: Parameters<HtmlVisualCanvasProps["onShortcut"]>[0]) => {
       if (modalRef.current || closingRef.current) return;
@@ -733,8 +740,15 @@ export default function App() {
   );
 
   const runCleanup = useCallback(() => {
-    if (!editor || !editor.isEditable || storeRef.current.activeTab.doc.rawHtml) return;
-    const count = collapseSpaces(editor);
+    let count: number;
+    if (storeRef.current.activeTab.doc.rawHtml) {
+      const controller = htmlControllerRef.current;
+      if (!controller || storeRef.current.editorMode === "view") return;
+      count = controller.collapseSpaces();
+    } else {
+      if (!editor || !editor.isEditable) return;
+      count = collapseSpaces(editor);
+    }
     storeRef.current.showToast(
       count ? `겹공백 ${count}곳을 정리했습니다.` : "정리할 겹공백이 없습니다.",
       count ? "success" : "info",
@@ -743,7 +757,11 @@ export default function App() {
 
   const applyBorder = useCallback(
     (preset: TableBorderPreset) => {
-      if (editor && !storeRef.current.activeTab.doc.rawHtml) applyTableBorderPreset(editor, preset);
+      if (storeRef.current.activeTab.doc.rawHtml) {
+        if (storeRef.current.editorMode !== "view") htmlControllerRef.current?.applyTableBorderPreset(preset);
+      } else if (editor) {
+        applyTableBorderPreset(editor, preset);
+      }
     },
     [editor],
   );
@@ -984,12 +1002,27 @@ export default function App() {
       event.stopPropagation();
       setDragging(false);
       const files = Array.from(event.dataTransfer?.files ?? []);
-      const { activeView: view, editorMode: mode, showToast } = storeRef.current;
-      const takesImages = view === "editor" && mode !== "view" && !storeRef.current.activeTab.doc.rawHtml;
+      const { activeView: view, editorMode: mode, showToast, activeTab: tab } = storeRef.current;
+      const raw = Boolean(tab.doc.rawHtml);
+      const controller = htmlControllerRef.current;
+      const takesImages = view === "editor" && mode !== "view" && (!raw || !!controller);
       const images = takesImages ? files.filter((file) => file.type.startsWith("image/")) : [];
       const documents = files.filter((file) => !images.includes(file) && formatOfName(file.name));
       if (!documents.length && !images.length) {
         showToast("지원하지 않는 파일 형식입니다.", "error");
+        return;
+      }
+      if (raw && controller && images.length) {
+        void Promise.all(images.map(readAsDataUrl))
+          .then(
+            (sources) => {
+              // A document switch during the read must not receive the images.
+              if (htmlControllerRef.current !== controller || storeRef.current.activeTab.id !== tab.id) return;
+              sources.forEach((src, i) => controller.insertImage(src, images[i].name));
+            },
+            () => showToast("이미지를 읽을 수 없습니다.", "error"),
+          )
+          .then(() => documents.forEach(importDocument));
         return;
       }
       if (editor && images.length) {
@@ -1151,74 +1184,79 @@ export default function App() {
       <div className="flex min-h-0 flex-1">
         <LeftSidebar editor={editor} htmlController={activeHtmlController} />
         <main className="ddoocs-canvas flex min-h-0 min-w-0 flex-1 flex-col">
+          <div className="shrink-0 overflow-hidden bg-[#eef1f5] dark:bg-[#0f172a] [.theme-sepia_&]:bg-[#e9e0cf] print:hidden">
+            <Ruler
+              widthMm={pageWidthMm}
+              zoom={zoom}
+              marginLeftMm={setup.marginLeftMm}
+              marginRightMm={setup.marginRightMm}
+              onMarginChange={(marginLeftMm, marginRightMm) => {
+                store.updatePageSetup({ marginLeftMm, marginRightMm });
+                const controller = htmlControllerRef.current;
+                if (!isRawHtml || !controller) return;
+                const { id, doc } = storeRef.current.activeTab;
+                const next = { ...doc.pageSetup, marginLeftMm, marginRightMm };
+                userPageSetupRef.current = { tabId: id, setup: next };
+                controller.applyPageSetup(next);
+              }}
+            />
+          </div>
           {isRawHtml ? (
-            <>
-              <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 bg-[#f8fafc] px-3 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 [.theme-sepia_&]:border-[#d9ccab] [.theme-sepia_&]:bg-[#efe5ce] [.theme-sepia_&]:text-[#43342a] print:hidden">
-                <div className="flex min-w-0 items-center gap-2">
-                  <span className="shrink-0 rounded bg-emerald-100 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300">
-                    HTML 원본 비주얼 모드
-                  </span>
-                  <span className="truncate text-[11px] text-slate-500 dark:text-slate-400">
-                    원본 CSS·레이아웃 그대로 열람·편집·저장
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  disabled={convertingHtml || editorMode === "view"}
-                  onClick={() => void handleConvertToStandard()}
-                  className="shrink-0 rounded border border-slate-300 bg-white px-2.5 py-0.5 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:cursor-default disabled:opacity-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 [.theme-sepia_&]:border-[#c9b78f] [.theme-sepia_&]:bg-[#fbf6e9]"
-                >
-                  {convertingHtml ? "변환 중..." : "표준 문서 편집으로 변환"}
-                </button>
-              </div>
-              <HtmlVisualCanvas
-                tabId={activeTab.id}
-                rawHtml={activeTab.doc.rawHtml!}
-                zoom={zoom}
-                editorMode={editorMode}
-                onChangeRawHtml={store.updateRawHtml}
-                onControllerReady={handleHtmlControllerReady}
-                onPageMetrics={(current, total) => setPageMetrics({ current, total })}
-                onZoomDelta={(delta) => storeRef.current.setZoom(storeRef.current.zoom + delta)}
-                onShortcut={handleHtmlShortcut}
-              />
-            </>
+            <HtmlVisualCanvas
+              tabId={activeTab.id}
+              rawHtml={activeTab.doc.rawHtml!}
+              zoom={zoom}
+              editorMode={editorMode}
+              onChangeRawHtml={store.updateRawHtml}
+              onControllerReady={handleHtmlControllerReady}
+              onPageMetrics={(current, total) => setPageMetrics({ current, total })}
+              onZoomDelta={(delta) => storeRef.current.setZoom(storeRef.current.zoom + delta)}
+              onShortcut={handleHtmlShortcut}
+              onContextMenu={setHtmlContextMenu}
+              onEditMath={({ latex, mode, id }) => {
+                flush();
+                setInitialMath({ latex, mode, htmlMathId: id });
+                setActiveModal("math");
+              }}
+              onDetectedPageSetup={(partial) => {
+                const tab = storeRef.current.tabs.find((t) => t.id === activeTab.id);
+                if (!tab) return;
+                // Recorded as already reflected, so it is not written back as a user change.
+                userPageSetupRef.current = { tabId: tab.id, setup: { ...tab.doc.pageSetup, ...partial } };
+                storeRef.current.syncDetectedPageSetup(tab.id, partial);
+              }}
+              onSlashKey={(key) => slashKeyHandlerRef.current?.(key) ?? false}
+            />
           ) : (
-            <>
-              <div className="shrink-0 overflow-hidden bg-[#eef1f5] dark:bg-[#0f172a] [.theme-sepia_&]:bg-[#e9e0cf] print:hidden">
-                <Ruler
-                  widthMm={pageWidthMm}
-                  zoom={zoom}
-                  marginLeftMm={setup.marginLeftMm}
-                  marginRightMm={setup.marginRightMm}
-                  onMarginChange={(marginLeftMm, marginRightMm) =>
-                    store.updatePageSetup({ marginLeftMm, marginRightMm })
-                  }
-                />
-              </div>
-              <PageCanvas
-                editor={editor}
-                onPageMetrics={(current, total) => setPageMetrics({ current, total })}
-              >
-                <SlashMenu
-                  editor={editor}
-                  onInsertImage={() => openModal("image")}
-                  onOpenMath={() => openModal("math")}
-                />
-                <SelectionBubble
-                  editor={editor}
-                  onAddComment={() => openModal("comment")}
-                  onEditLink={() => openModal("link")}
-                />
-                <ContextMenu
-                  editor={editor}
-                  onOpenModal={openModal}
-                  onApplyBorderPreset={applyBorder}
-                  onAddComment={() => openModal("comment")}
-                />
-              </PageCanvas>
-            </>
+            <PageCanvas editor={editor} onPageMetrics={(current, total) => setPageMetrics({ current, total })} />
           )}
+          {/* A stable wrapper: the bubble menus detach their own DOM nodes. */}
+          <div className="contents">
+            <SlashMenu
+              editor={editor}
+              htmlController={activeHtmlController}
+              onRegisterSlashKey={(fn) => {
+                slashKeyHandlerRef.current = fn;
+              }}
+              onInsertImage={() => openModal("image")}
+              onOpenMath={() => openModal("math")}
+            />
+            <SelectionBubble
+              editor={editor}
+              htmlController={activeHtmlController}
+              onAddComment={() => openModal("comment")}
+              onEditLink={() => openModal("link")}
+            />
+            <ContextMenu
+              editor={editor}
+              htmlController={activeHtmlController}
+              externalMenu={isRawHtml ? htmlContextMenu : null}
+              onCloseExternal={() => setHtmlContextMenu(null)}
+              onOpenModal={openModal}
+              onApplyBorderPreset={applyBorder}
+              onAddComment={() => openModal("comment")}
+            />
+          </div>
         </main>
         <RightSidebar editor={editor} htmlController={activeHtmlController} />
       </div>

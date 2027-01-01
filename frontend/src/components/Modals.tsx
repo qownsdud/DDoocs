@@ -41,6 +41,8 @@ export interface InitialMath {
   mode: "inline" | "block";
   /** Position of the existing math node being edited. */
   pos?: number;
+  /** Id of the existing formula being edited on the HTML canvas. */
+  htmlMathId?: string;
 }
 
 export interface ModalsProps {
@@ -376,7 +378,7 @@ function TableModal({ editor, htmlController, onClose }: BodyProps) {
   const insert = (r: number, c: number) => {
     if (htmlController) {
       if (locked) return;
-      htmlController.insertTable(Math.round(r), Math.round(c));
+      htmlController.insertTable(Math.round(r), Math.round(c), { withHeader: header, borderPreset: preset });
       onClose();
       return;
     }
@@ -424,23 +426,21 @@ function TableModal({ editor, htmlController, onClose }: BodyProps) {
         <Num label="행 (1~20)" value={rows} min={1} max={MAX_ROWS} onChange={setRows} />
         <Num label="열 (1~12)" value={cols} min={1} max={MAX_COLS} onChange={setCols} />
       </div>
-      {!htmlController && (
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <Check label="머리글 행 포함" checked={header} onChange={setHeader} />
-          <span className="ml-auto text-xs">테두리</span>
-          {TABLE_PRESETS.map((p) => (
-            <button
-              key={p.preset}
-              type="button"
-              aria-pressed={preset === p.preset}
-              className={preset === p.preset ? SELECTED : PLAIN}
-              onClick={() => setPreset(p.preset)}
-            >
-              {p.label}
-            </button>
-          ))}
-        </div>
-      )}
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <Check label="머리글 행 포함" checked={header} onChange={setHeader} />
+        <span className="ml-auto text-xs">테두리</span>
+        {TABLE_PRESETS.map((p) => (
+          <button
+            key={p.preset}
+            type="button"
+            aria-pressed={preset === p.preset}
+            className={preset === p.preset ? SELECTED : PLAIN}
+            onClick={() => setPreset(p.preset)}
+          >
+            {p.label}
+          </button>
+        ))}
+      </div>
       <Actions onClose={onClose} label="삽입" disabled={locked} onSubmit={() => insert(rows, cols)} />
     </>
   );
@@ -549,7 +549,7 @@ const FORMULAS = [
   { label: "근의 공식", latex: "x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}" },
 ];
 
-function MathModal({ editor, onClose, initial }: BodyProps & { initial?: InitialMath | null }) {
+function MathModal({ editor, htmlController, onClose, initial }: BodyProps & { initial?: InitialMath | null }) {
   const [latex, setLatex] = useState(initial?.latex ?? "");
   const [mode, setMode] = useState<InitialMath["mode"]>(initial?.mode ?? "inline");
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -566,7 +566,16 @@ function MathModal({ editor, onClose, initial }: BodyProps & { initial?: Initial
     input?.focus();
   };
 
+  const locked = useLocked(editor, htmlController);
+  const editing = htmlController ? initial?.htmlMathId !== undefined : initial?.pos !== undefined;
+
   const submit = () => {
+    if (htmlController) {
+      if (locked || !latex.trim()) return;
+      htmlController.insertMath(latex.trim(), mode, initial?.htmlMathId);
+      onClose();
+      return;
+    }
     if (isLocked(editor) || !latex.trim()) return;
     const type = mode === "block" ? "mathBlock" : "mathInline";
     const content: JSONContent = { type, attrs: { latex: latex.trim() } };
@@ -627,8 +636,8 @@ function MathModal({ editor, onClose, initial }: BodyProps & { initial?: Initial
       </div>
       <Actions
         onClose={onClose}
-        label={initial?.pos === undefined ? "삽입" : "수정"}
-        disabled={isLocked(editor) || !latex.trim()}
+        label={editing ? "수정" : "삽입"}
+        disabled={locked || !latex.trim()}
         onSubmit={submit}
       />
     </>
@@ -672,8 +681,26 @@ type CharValues = Record<CharMark, boolean> & {
 const hexOr = (value: string | null, fallback: string) =>
   value && /^#[0-9a-f]{6}$/i.test(value) ? value : fallback;
 
-function CharShapeModal({ editor, onClose }: BodyProps) {
+function CharShapeModal({ editor, htmlController, onClose }: BodyProps) {
+  const locked = useLocked(editor, htmlController);
   const [initial] = useState<CharValues>(() => {
+    if (htmlController) {
+      const state = htmlController.getSelectionState();
+      return {
+        fontFamily: state.fontFamily,
+        fontSizePt: state.fontSizePt,
+        letterSpacingPct: state.letterSpacingPct,
+        charScalePct: state.charScalePct,
+        color: state.color,
+        highlight: state.highlight,
+        bold: state.bold,
+        italic: state.italic,
+        underline: state.underline,
+        strike: state.strikethrough,
+        superscript: state.superscript,
+        subscript: state.subscript,
+      };
+    }
     const attrs: Record<string, any> = editor?.getAttributes("textStyle") ?? {};
     const active = (name: string) => editor?.isActive(name) ?? false;
     return {
@@ -704,6 +731,13 @@ function CharShapeModal({ editor, onClose }: BodyProps) {
   };
 
   const submit = () => {
+    if (htmlController) {
+      if (locked) return;
+      const { strike, ...style } = patch;
+      htmlController.applyTextStyle(strike === undefined ? style : { ...style, strikethrough: strike });
+      onClose();
+      return;
+    }
     if (isLocked(editor)) return;
     const chain = editor.chain().focus();
     for (const { key } of CHAR_MARKS) {
@@ -784,7 +818,7 @@ function CharShapeModal({ editor, onClose }: BodyProps) {
       >
         <span style={{ backgroundColor: value.highlight ?? undefined }}>가나다 AaBb 123</span>
       </p>
-      <Actions onClose={onClose} disabled={isLocked(editor)} onSubmit={submit} />
+      <Actions onClose={onClose} disabled={locked} onSubmit={submit} />
     </>
   );
 }
@@ -804,8 +838,14 @@ type ParaValues = Pick<
   "align" | "lineHeight" | "spaceBeforePt" | "spaceAfterPt" | "indentLeftPt" | "indentFirstLinePt"
 >;
 
-function ParaShapeModal({ editor, onClose }: BodyProps) {
+function ParaShapeModal({ editor, htmlController, onClose }: BodyProps) {
+  const locked = useLocked(editor, htmlController);
   const [initial] = useState<ParaValues>(() => {
+    if (htmlController) {
+      const { align, lineHeight, spaceBeforePt, spaceAfterPt, indentLeftPt, indentFirstLinePt } =
+        htmlController.getSelectionState();
+      return { align, lineHeight, spaceBeforePt, spaceAfterPt, indentLeftPt, indentFirstLinePt };
+    }
     const attrs: Record<string, any> = !editor
       ? {}
       : editor.getAttributes(editor.isActive("heading") ? "heading" : "paragraph");
@@ -823,6 +863,12 @@ function ParaShapeModal({ editor, onClose }: BodyProps) {
   const set = (next: Partial<ParaValues>) => setPatch((current) => ({ ...current, ...next }));
 
   const submit = () => {
+    if (htmlController) {
+      if (locked) return;
+      htmlController.applyParagraphStyle(patch);
+      onClose();
+      return;
+    }
     if (isLocked(editor)) return;
     const chain = editor.chain().focus();
     if (patch.align !== undefined) chain.setParagraphAlign(patch.align);
@@ -860,7 +906,7 @@ function ParaShapeModal({ editor, onClose }: BodyProps) {
         <Num label="왼쪽 여백 (pt)" value={value.indentLeftPt} min={0} max={400} onChange={(indentLeftPt) => set({ indentLeftPt })} />
         <Num label="첫 줄 들여쓰기 (pt)" value={value.indentFirstLinePt} min={-200} max={200} onChange={(indentFirstLinePt) => set({ indentFirstLinePt })} />
       </div>
-      <Actions onClose={onClose} disabled={isLocked(editor)} onSubmit={submit} />
+      <Actions onClose={onClose} disabled={locked} onSubmit={submit} />
     </>
   );
 }
@@ -1012,11 +1058,21 @@ function normalizeUrl(raw: string): string | null {
 }
 
 function LinkModal({ editor, htmlController, onClose }: BodyProps) {
-  const [url, setUrl] = useState<string>(() => (htmlController ? "" : (editor?.getAttributes("link").href ?? "")));
-  const [text, setText] = useState("");
+  const [htmlInitial] = useState(() => {
+    const state = htmlController?.getSelectionState();
+    return {
+      href: state?.activeLink?.href ?? "",
+      text: state?.activeLink?.text || (state?.selectedText ?? ""),
+      hasLink: Boolean(state?.activeLink),
+    };
+  });
+  const [url, setUrl] = useState<string>(() =>
+    htmlController ? htmlInitial.href : (editor?.getAttributes("link").href ?? ""),
+  );
+  const [text, setText] = useState(htmlInitial.text);
   const original = useRef("");
   const href = normalizeUrl(url);
-  const hasLink = !htmlController && (editor?.isActive("link") ?? false);
+  const hasLink = htmlController ? htmlInitial.hasLink : (editor?.isActive("link") ?? false);
   const locked = useLocked(editor, htmlController);
 
   useEffect(() => {
@@ -1076,7 +1132,8 @@ function LinkModal({ editor, htmlController, onClose }: BodyProps) {
             type="button"
             className={`${PLAIN} mr-auto`}
             onClick={() => {
-              editor?.chain().focus().extendMarkRange("link").unsetLink().run();
+              if (htmlController) htmlController.unlink();
+              else editor?.chain().focus().extendMarkRange("link").unsetLink().run();
               onClose();
             }}
           >
@@ -1119,7 +1176,10 @@ function ImageModal({ editor, htmlController, onClose }: BodyProps) {
   const submit = () => {
     if (htmlController) {
       if (locked || !src.trim()) return;
-      htmlController.insertImage(src.trim(), caption.trim() || undefined);
+      htmlController.insertImage(src.trim(), caption.trim() || undefined, {
+        widthMm,
+        align: align as "left" | "center" | "right",
+      });
       onClose();
       return;
     }
@@ -1158,27 +1218,25 @@ function ImageModal({ editor, htmlController, onClose }: BodyProps) {
             onChange={(e) => setSrc(e.target.value)}
           />
         </Field>
-        {!htmlController && (
-          <div className="grid grid-cols-2 gap-3">
-            <Num
-              label="너비 (mm)"
-              value={widthMm}
-              min={10}
-              max={400}
-              onChange={(v) => {
-                setWidthMm(v);
-                setSizeTouched(true);
-              }}
-            />
-            <Field label="정렬">
-              <select className={FIELD} value={align} onChange={(e) => setAlign(e.target.value)}>
-                <option value="left">왼쪽</option>
-                <option value="center">가운데</option>
-                <option value="right">오른쪽</option>
-              </select>
-            </Field>
-          </div>
-        )}
+        <div className="grid grid-cols-2 gap-3">
+          <Num
+            label="너비 (mm)"
+            value={widthMm}
+            min={10}
+            max={400}
+            onChange={(v) => {
+              setWidthMm(v);
+              setSizeTouched(true);
+            }}
+          />
+          <Field label="정렬">
+            <select className={FIELD} value={align} onChange={(e) => setAlign(e.target.value)}>
+              <option value="left">왼쪽</option>
+              <option value="center">가운데</option>
+              <option value="right">오른쪽</option>
+            </select>
+          </Field>
+        </div>
         <Field label={htmlController ? "대체 텍스트" : "캡션"}>
           <input className={FIELD} value={caption} onChange={(e) => setCaption(e.target.value)} />
         </Field>
@@ -1191,15 +1249,30 @@ function ImageModal({ editor, htmlController, onClose }: BodyProps) {
 
 /* --------------------------------- Comment -------------------------------- */
 
-function CommentModal({ editor, onClose, onAddComment }: BodyProps & { onAddComment?: (text: string) => void }) {
+function CommentModal({
+  editor,
+  htmlController,
+  onClose,
+  onAddComment,
+}: BodyProps & { onAddComment?: (text: string) => void }) {
   const store = useEditorStore();
   const [text, setText] = useState("");
-  const noSelection = !editor || editor.state.selection.empty;
+  // Read before the textarea takes focus away from the canvas.
+  const [htmlHasSelection] = useState(() => htmlController?.getSelectionState().hasSelection ?? false);
+  const noSelection = htmlController ? !htmlHasSelection : !editor || editor.state.selection.empty;
   const disabled = !text.trim() || noSelection || store.editorMode === "view";
 
   const submit = () => {
     if (disabled) return;
-    if (onAddComment) {
+    if (htmlController) {
+      const commentId = store.addComment(text);
+      // A comment that could not be anchored is not kept.
+      if (commentId && !htmlController.addCommentMark(commentId)) {
+        store.deleteComment(commentId);
+        store.showToast("선택한 영역에는 댓글을 달 수 없습니다.", "error");
+        return;
+      }
+    } else if (onAddComment) {
       onAddComment(text.trim());
     } else {
       const commentId = store.addComment(text);
@@ -1519,7 +1592,7 @@ export default function Modals({
   // The key resets form state when the dialog, tab or edited formula changes.
   return (
     <Dialog
-      key={`${activeModal}:${activeTabId}:${initialMath?.pos ?? ""}`}
+      key={`${activeModal}:${activeTabId}:${initialMath?.pos ?? initialMath?.htmlMathId ?? ""}`}
       title={TITLES[activeModal]}
       wide={WIDE.has(activeModal)}
       onClose={onClose}
