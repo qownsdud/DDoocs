@@ -6,6 +6,7 @@ import { useEffect, useMemo, useReducer, useState } from "react";
 import { computeSelectedCellsStats } from "../extensions/EnhancedTable";
 import { useEditorStore, type ViewLayout } from "../store/useEditorStore";
 import type { EditorMode } from "../types/document";
+import type { HtmlEditorController } from "../types/htmlEditor";
 
 export interface StatusBarProps {
   editor: Editor | null;
@@ -13,6 +14,8 @@ export interface StatusBarProps {
   totalPages: number;
   f5Level: number;
   onOpenWordCount?: () => void;
+  /** Set while the HTML visual canvas is the active editor. */
+  htmlController?: HtmlEditorController | null;
 }
 
 const ZOOM_STEP = 10;
@@ -67,6 +70,7 @@ export default function StatusBar({
   totalPages,
   f5Level,
   onOpenWordCount,
+  htmlController = null,
 }: StatusBarProps) {
   const { editorMode, viewLayout, zoom, setViewLayout, setZoom } = useEditorStore();
   const [, rerender] = useReducer((n: number) => n + 1, 0);
@@ -81,13 +85,22 @@ export default function StatusBar({
     };
   }, [editor]);
 
+  useEffect(() => (htmlController ? htmlController.subscribe(rerender) : undefined), [htmlController]);
+  const htmlMetrics = htmlController ? htmlController.getMetrics() : null;
+  const htmlSel = htmlController ? htmlController.getSelectionState() : null;
+
   // Recounted only when the document changes, not on every cursor move.
   const doc = editor?.state.doc;
-  const counts = useMemo(() => countText(doc), [doc]);
+  const docCounts = useMemo(() => countText(doc), [doc]);
+  const counts = htmlMetrics
+    ? { ...htmlMetrics, manuscript: htmlMetrics.chars / CHARS_PER_MANUSCRIPT_PAGE }
+    : docCounts;
+  const displayCurrentPage = htmlMetrics?.currentPage ?? currentPage;
+  const displayTotalPages = htmlMetrics?.pages ?? totalPages;
 
   const selection = editor?.state.selection;
-  let selectedChars = 0;
-  if (selection && !selection.empty) {
+  let selectedChars = htmlSel?.selectedChars ?? 0;
+  if (!htmlSel && selection && !selection.empty) {
     // A CellSelection has one range per cell; from/to alone would miss cells.
     for (const { $from, $to } of selection.ranges) {
       const text = selection.$from.doc.textBetween($from.pos, $to.pos, "\n", leafText);
@@ -100,7 +113,9 @@ export default function StatusBar({
     const page = Math.trunc(Number(jump));
     setJump(null);
     if (page >= 1) {
-      window.dispatchEvent(new CustomEvent("ddoocs:jump-page", { detail: Math.min(page, totalPages) }));
+      const target = Math.min(page, displayTotalPages);
+      if (htmlController) htmlController.scrollToPage(target);
+      else window.dispatchEvent(new CustomEvent("ddoocs:jump-page", { detail: target }));
     }
   };
 
@@ -123,9 +138,9 @@ export default function StatusBar({
             title="쪽 이동"
             aria-expanded={jump !== null}
             className={BUTTON}
-            onClick={() => setJump(jump === null ? String(currentPage) : null)}
+            onClick={() => setJump(jump === null ? String(displayCurrentPage) : null)}
           >
-            {currentPage} / {totalPages}쪽
+            {displayCurrentPage} / {displayTotalPages}쪽
           </button>
           {jump !== null && (
             <span className="absolute bottom-full left-0 z-30 mb-1 flex items-center gap-1 whitespace-nowrap rounded-md border border-slate-200 bg-white p-1.5 shadow-lg dark:border-slate-700 dark:bg-slate-900">
@@ -133,7 +148,7 @@ export default function StatusBar({
                 autoFocus
                 type="number"
                 min={1}
-                max={totalPages}
+                max={displayTotalPages}
                 aria-label="이동할 쪽 번호"
                 value={jump}
                 onFocus={(event) => event.target.select()}
@@ -173,24 +188,32 @@ export default function StatusBar({
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5">
-        <span className={BADGE}>자간 {textAttrs.letterSpacingPct ?? 0}%</span>
-        <span className={BADGE}>장평 {textAttrs.charScalePct ?? 100}%</span>
-        <span className={BADGE}>줄간격 {blockAttrs.lineHeight ?? 160}%</span>
-        {inTable && (
-          <span
-            className={
-              f5Level > 0
-                ? "rounded bg-blue-600 px-1.5 py-0.5 font-semibold text-white"
-                : BADGE
-            }
-          >
-            F5 셀 블록{f5Level > 0 ? ` ${f5Level}단계` : ""}
+        {htmlController ? (
+          <span className="rounded bg-emerald-100 px-1.5 py-0.5 font-semibold text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300">
+            HTML 원본 비주얼
           </span>
-        )}
-        {cellStats && (
-          <span className={`${BADGE} font-semibold`} title={`숫자 셀 ${cellStats.count}개`}>
-            SUM {format(cellStats.sum)}
-          </span>
+        ) : (
+          <>
+            <span className={BADGE}>자간 {textAttrs.letterSpacingPct ?? 0}%</span>
+            <span className={BADGE}>장평 {textAttrs.charScalePct ?? 100}%</span>
+            <span className={BADGE}>줄간격 {blockAttrs.lineHeight ?? 160}%</span>
+            {inTable && (
+              <span
+                className={
+                  f5Level > 0
+                    ? "rounded bg-blue-600 px-1.5 py-0.5 font-semibold text-white"
+                    : BADGE
+                }
+              >
+                F5 셀 블록{f5Level > 0 ? ` ${f5Level}단계` : ""}
+              </span>
+            )}
+            {cellStats && (
+              <span className={`${BADGE} font-semibold`} title={`숫자 셀 ${cellStats.count}개`}>
+                SUM {format(cellStats.sum)}
+              </span>
+            )}
+          </>
         )}
       </div>
 

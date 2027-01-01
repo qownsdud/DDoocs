@@ -5,9 +5,11 @@ import { extractOutline } from "../ast/converter";
 import { useEditorStore, type LeftSidebarTab, type WorkspaceFile } from "../store/useEditorStore";
 import { DOCUMENT_TEMPLATES } from "../templates/presets";
 import { FORMAT_LABELS, type DocumentFormat } from "../types/document";
+import type { HtmlEditorController } from "../types/htmlEditor";
 
 export interface LeftSidebarProps {
   editor: Editor | null;
+  htmlController?: HtmlEditorController | null;
 }
 
 const TABS = [
@@ -21,7 +23,40 @@ const CARD =
   "rounded-lg border border-slate-200/80 bg-white transition-all hover:border-blue-300 hover:shadow-xs dark:bg-slate-900/60 dark:border-slate-800 dark:hover:border-blue-600 [.theme-sepia_&]:border-[#d9ccab] [.theme-sepia_&]:bg-[#fbf6e9]";
 const EMPTY = "px-2 py-6 text-center text-xs text-slate-400";
 
-function Outline({ editor }: LeftSidebarProps) {
+function HtmlOutline({ htmlController }: { htmlController: HtmlEditorController }) {
+  const [, refresh] = useReducer((x: number) => x + 1, 0);
+
+  useEffect(() => {
+    refresh();
+    return htmlController.subscribe(refresh);
+  }, [htmlController]);
+
+  const headings = htmlController.getMetrics().headings;
+
+  if (!headings.length) return <p className={EMPTY}>제목(H1~H4)이 없습니다.</p>;
+
+  return (
+    <ul className="space-y-0.5">
+      {headings.map((item) => (
+        <li key={item.index}>
+          <button
+            type="button"
+            title={item.text}
+            onClick={() => htmlController.scrollToHeading(item.index)}
+            className={`block w-full truncate rounded py-1 pr-2 text-left text-xs ${HOVER} ${
+              item.level === 1 ? "font-semibold" : ""
+            }`}
+            style={{ paddingLeft: 8 + (item.level - 1) * 14 }}
+          >
+            {item.text || "(제목 없음)"}
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Outline({ editor }: Pick<LeftSidebarProps, "editor">) {
   const [, rerender] = useReducer((n: number) => n + 1, 0);
 
   useEffect(() => {
@@ -181,7 +216,7 @@ function Files() {
   );
 }
 
-export default function LeftSidebar({ editor }: LeftSidebarProps) {
+export default function LeftSidebar({ editor, htmlController = null }: LeftSidebarProps) {
   const { leftSidebarOpen, leftSidebarTab, setLeftSidebarTab, setLeftSidebarOpen } = useEditorStore();
   if (!leftSidebarOpen) return null;
 
@@ -221,7 +256,8 @@ export default function LeftSidebar({ editor }: LeftSidebarProps) {
         </button>
       </div>
       <div role="tabpanel" className="min-h-0 flex-1 overflow-y-auto p-2">
-        {leftSidebarTab === "outline" && <Outline editor={editor} />}
+        {leftSidebarTab === "outline" &&
+          (htmlController ? <HtmlOutline htmlController={htmlController} /> : <Outline editor={editor} />)}
         {leftSidebarTab === "templates" && <Templates />}
         {leftSidebarTab === "files" && <Files />}
       </div>

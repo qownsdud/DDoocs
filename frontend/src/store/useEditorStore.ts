@@ -91,7 +91,21 @@ const MAX_SNAPSHOTS = 20;
 const MAX_RECENTS = 30;
 const DEFAULT_AUTHOR = "사용자";
 
+/** Visible text of a raw HTML source, without styles, scripts, tags or source indentation. */
+function htmlToText(html: string): string {
+  let text: string;
+  if (typeof DOMParser !== "undefined") {
+    const parsed = new DOMParser().parseFromString(html, "text/html");
+    parsed.querySelectorAll("style, script").forEach((node) => node.remove());
+    text = parsed.body.textContent ?? "";
+  } else {
+    text = html.replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "").replace(/<[^>]*>/g, "");
+  }
+  return text.replace(/\s*[\r\n]\s*/g, "").trim();
+}
+
 function countDocChars(doc: DDoocsDocument): number {
+  if (doc.rawHtml && !doc.blocks?.length) return htmlToText(doc.rawHtml).length;
   let total = 0;
   const walk = (blocks: BlockNode[]) => {
     for (const block of blocks) {
@@ -228,6 +242,7 @@ function persist(): void {
   const reducers: Array<(tab: DocumentTab) => DocumentTab> = [
     (tab) => tab,
     ({ originalPdfBase64: _pdf, ...tab }) => tab,
+    // `rawHtml` is never dropped: saving a reloaded tab would overwrite the original file with `blocks`.
     ({ originalPdfBase64: _pdf, tiptapJson: _json, ...tab }) => ({ ...tab, snapshots: [] }),
   ];
   for (const reduce of reducers) {
@@ -408,8 +423,8 @@ function updatePageSetup(patch: Partial<PageSetup>, tabId: string = state.active
 
 /* -------------------------------- Snapshots ------------------------------- */
 
-function saveSnapshot(label?: string): void {
-  const tab = findTab();
+function pushSnapshot(tabId: string, label?: string): void {
+  const tab = findTab(tabId);
   if (!tab) return;
   const timestamp = now();
   const snapshot: DocumentSnapshot = {
@@ -419,6 +434,12 @@ function saveSnapshot(label?: string): void {
     doc: structuredClone(tab.doc),
   };
   patchTab(tab.id, (t) => ({ ...t, snapshots: [snapshot, ...t.snapshots].slice(0, MAX_SNAPSHOTS) }));
+}
+
+function saveSnapshot(label?: string): void {
+  const tab = findTab();
+  if (!tab) return;
+  pushSnapshot(tab.id, label);
   showToast("버전을 저장했습니다.", "success");
 }
 
@@ -428,6 +449,57 @@ function restoreSnapshot(snapshotId: string): void {
   if (!tab || !snapshot) return;
   editDoc(tab.id, () => structuredClone(snapshot.doc));
   showToast(`'${snapshot.label}' 버전을 복원했습니다.`, "success");
+}
+
+/* -------------------------------- Raw HTML -------------------------------- */
+
+/** Leaves `blocks` untouched so the block editor does not reload. */
+function updateRawHtml(tabId: string, rawHtml: string): void {
+  const target = findTab(tabId);
+  // A late flush (e.g. iframe unmount) must not bring rawHtml back after conversion.
+  if (!target || target.doc.rawHtml == null) return;
+  patchTab(tabId, (tab) => ({
+    ...tab,
+    doc: { ...tab.doc, rawHtml, metadata: { ...tab.doc.metadata, modifiedAt: now() } },
+    dirty: true,
+  }));
+}
+
+/** Parses the raw HTML into the block document, keeping the original as a snapshot. */
+async function convertRawHtmlToStandard(tabId?: string, overrideHtml?: string): Promise<void> {
+  const tab = findTab(tabId);
+  if (!tab) return;
+  const html = overrideHtml ?? tab.doc.rawHtml;
+  if (!html) return;
+  if (overrideHtml !== undefined && overrideHtml !== tab.doc.rawHtml) updateRawHtml(tab.id, overrideHtml);
+  pushSnapshot(tab.id, "원본 HTML 변환 전 백업");
+
+  const response = await postJson("/api/documents/parse-html", { html, title: tab.doc.metadata.title });
+  const parsed = (await response.json()) as DDoocsDocument;
+  const latest = findTab(tab.id);
+  if (!latest) return;
+  if (latest.doc.rawHtml !== html) {
+    showToast("변환 중 문서가 수정되어 변환을 취소했습니다. 다시 시도해 주세요.", "info");
+    return;
+  }
+  patchTab(tab.id, (current) => ({
+    ...current,
+    doc: {
+      ...parsed,
+      rawHtml: null,
+      metadata: {
+        ...parsed.metadata,
+        title: current.doc.metadata.title || parsed.metadata.title,
+        author: current.doc.metadata.author || parsed.metadata.author,
+        sourceFormat: current.doc.metadata.sourceFormat || "html",
+        modifiedAt: now(),
+      },
+      comments: current.doc.comments,
+    },
+    tiptapJson: undefined,
+    dirty: true,
+  }));
+  showToast("표준 문서 편집 모드로 변환했습니다. 버전 기록에서 원본 HTML을 복원할 수 있습니다.", "success");
 }
 
 /* -------------------------------- Comments -------------------------------- */
@@ -749,6 +821,8 @@ const actions = {
   updateTitle,
   updateDocument,
   updatePageSetup,
+  updateRawHtml,
+  convertRawHtmlToStandard,
   saveSnapshot,
   restoreSnapshot,
   togglePinRecent,

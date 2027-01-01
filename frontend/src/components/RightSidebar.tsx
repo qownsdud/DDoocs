@@ -6,9 +6,11 @@ import { Check, ChevronDown, ChevronUp, FileUp, RotateCcw, Trash2, X } from "luc
 import { useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent } from "react";
 import { useEditorStore, type RightSidebarTab } from "../store/useEditorStore";
 import type { CommentNode } from "../types/document";
+import type { HtmlEditorController } from "../types/htmlEditor";
 
 export interface RightSidebarProps {
   editor: Editor | null;
+  htmlController?: HtmlEditorController | null;
 }
 
 const TITLES: Record<Exclude<RightSidebarTab, null>, string> = {
@@ -541,6 +543,135 @@ function FindPanel({ editor }: RightSidebarProps) {
   );
 }
 
+/** Find and replace on the HTML canvas; the controller owns the highlight marks. */
+function HtmlFindPanel({ htmlController }: { htmlController: HtmlEditorController }) {
+  const { editorMode, setRightSidebarTab, showToast } = useEditorStore();
+  const [query, setQuery] = useState("");
+  const [replacement, setReplacement] = useState("");
+  const [matchCase, setMatchCase] = useState(false);
+  const [counts, setCounts] = useState({ current: 0, total: 0 });
+  const inputRef = useRef<HTMLInputElement>(null);
+  const locked = editorMode === "view";
+
+  const search = () => {
+    if (!query) htmlController.clearFind();
+    const total = query ? htmlController.findMatches(query, matchCase) : 0;
+    setCounts({ current: total > 0 ? 1 : 0, total });
+    return total;
+  };
+
+  useEffect(() => inputRef.current?.focus(), []);
+  useEffect(() => () => htmlController.clearFind(), [htmlController]);
+  useEffect(() => {
+    search();
+  }, [htmlController, query, matchCase]);
+
+  useEffect(() => {
+    const onFind = (event: Event) => {
+      const next = (event as CustomEvent<{ query?: string }>).detail?.query;
+      if (next) setQuery(next);
+      inputRef.current?.focus();
+      // Select after the new value has been rendered.
+      requestAnimationFrame(() => inputRef.current?.select());
+    };
+    window.addEventListener("ddoocs:find", onFind);
+    return () => window.removeEventListener("ddoocs:find", onFind);
+  }, []);
+
+  const onEscape = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== "Escape" || event.nativeEvent.isComposing) return false;
+    event.preventDefault();
+    setRightSidebarTab(null);
+    htmlController.focus();
+    return true;
+  };
+
+  const step = (delta: 1 | -1) => {
+    if (!counts.total) {
+      search();
+      return;
+    }
+    const next = htmlController.navigateFind(delta);
+    setCounts({ current: next.current, total: next.total });
+  };
+
+  const replaceOne = () => {
+    if (locked || !counts.total) return;
+    if (!htmlController.replaceCurrent(replacement)) return;
+    const total = search();
+    if (!total) return;
+    // The new search starts at the first match, so walk back past the replaced text.
+    const fold = (text: string) => (matchCase ? text : text.toLowerCase());
+    const inReplacement = fold(replacement).split(fold(query)).length - 1;
+    const skip = (Math.max(counts.current - 1, 0) + inReplacement) % total;
+    let position = { current: 1, total };
+    for (let i = 0; i < skip; i += 1) position = htmlController.navigateFind(1);
+    setCounts({ current: position.current, total: position.total });
+  };
+
+  const replaceAll = () => {
+    if (locked || !counts.total) return;
+    const count = htmlController.replaceAll(query, replacement, matchCase);
+    setCounts({ current: 0, total: 0 });
+    showToast(`${count}곳을 바꿨습니다.`, "info");
+  };
+
+  return (
+    <div className="space-y-2">
+      <input
+        ref={inputRef}
+        aria-label="찾을 문자열"
+        placeholder="찾기"
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        onKeyDown={(event) => {
+          if (onEscape(event)) return;
+          if (isSubmit(event)) step(event.shiftKey ? -1 : 1);
+        }}
+        className={FIELD}
+      />
+      <input
+        aria-label="바꿀 문자열"
+        placeholder="바꾸기"
+        value={replacement}
+        onChange={(event) => setReplacement(event.target.value)}
+        onKeyDown={(event) => {
+          if (onEscape(event)) return;
+          if (isSubmit(event)) replaceOne();
+        }}
+        className={FIELD}
+      />
+      <div className="flex gap-3 text-xs">
+        <label className="flex items-center gap-1">
+          <input type="checkbox" checked={matchCase} onChange={(event) => setMatchCase(event.target.checked)} />
+          대소문자 구분
+        </label>
+      </div>
+      <div className="flex items-center justify-between">
+        <span role="status" className="text-xs text-slate-500 dark:text-slate-400">
+          {query ? (counts.total ? `${counts.current} / ${counts.total}건` : "일치 항목 없음") : ""}
+        </span>
+        <div className="flex gap-1">
+          <button type="button" title="이전" aria-label="이전 찾기" disabled={!counts.total} onClick={() => step(-1)} className={BUTTON}>
+            <ChevronUp size={14} />
+          </button>
+          <button type="button" title="다음" aria-label="다음 찾기" disabled={!counts.total} onClick={() => step(1)} className={BUTTON}>
+            <ChevronDown size={14} />
+          </button>
+        </div>
+      </div>
+      <div className="grid grid-cols-2 gap-1">
+        <button type="button" disabled={locked || !counts.total} onClick={replaceOne} className={BUTTON}>
+          바꾸기
+        </button>
+        <button type="button" disabled={locked || !counts.total} onClick={replaceAll} className={PRIMARY}>
+          모두 바꾸기
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /* -------------------------------- PDF viewer ------------------------------ */
 
 function PdfPanel() {
@@ -583,7 +714,7 @@ function PdfPanel() {
 
 /* ---------------------------------- Panel --------------------------------- */
 
-export default function RightSidebar({ editor }: RightSidebarProps) {
+export default function RightSidebar({ editor, htmlController = null }: RightSidebarProps) {
   const { rightSidebarTab, setRightSidebarTab } = useEditorStore();
   const [, rerender] = useReducer((n: number) => n + 1, 0);
 
@@ -611,8 +742,14 @@ export default function RightSidebar({ editor }: RightSidebarProps) {
         </button>
       </div>
       <div className={`min-h-0 flex-1 overflow-y-auto ${rightSidebarTab === "pdf" ? "" : "p-3"}`}>
-        {rightSidebarTab === "comments" && <CommentsPanel editor={editor} />}
-        {rightSidebarTab === "find" && <FindPanel editor={editor} />}
+        {rightSidebarTab === "comments" &&
+          (htmlController ? (
+            <p className={EMPTY}>댓글 기능은 표준 문서 편집 모드에서 지원합니다.</p>
+          ) : (
+            <CommentsPanel editor={editor} />
+          ))}
+        {rightSidebarTab === "find" &&
+          (htmlController ? <HtmlFindPanel htmlController={htmlController} /> : <FindPanel editor={editor} />)}
         {rightSidebarTab === "pdf" && <PdfPanel />}
       </div>
     </aside>

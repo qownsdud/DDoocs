@@ -31,6 +31,7 @@ import {
   type PaperSizeKey,
   type ParagraphStyle,
 } from "../types/document";
+import type { HtmlEditorController } from "../types/htmlEditor";
 import type { RibbonModalName } from "./RibbonToolbar";
 
 export type ActiveModal = RibbonModalName | "save" | null;
@@ -46,12 +47,14 @@ export interface ModalsProps {
   activeModal: ActiveModal;
   onClose: () => void;
   editor: Editor | null;
+  htmlController?: HtmlEditorController | null;
   initialMath?: InitialMath | null;
   onAddComment?: (text: string) => void;
 }
 
 interface BodyProps {
   editor: Editor | null;
+  htmlController?: HtmlEditorController | null;
   onClose: () => void;
 }
 
@@ -69,6 +72,14 @@ const PRIMARY = `${BUTTON} border-blue-600 bg-blue-600 text-white enabled:hover:
 const SELECTED = `${BUTTON} border-blue-500 bg-blue-100 text-blue-800 dark:bg-blue-900/60 dark:text-blue-100 [.theme-sepia_&]:border-[#a98b52] [.theme-sepia_&]:bg-[#e3d3a8] [.theme-sepia_&]:text-[#5b3a12]`;
 
 const isLocked = (editor: Editor | null): editor is null => !editor || !editor.isEditable;
+
+/** Whether the active editing surface (HTML canvas or Tiptap) rejects edits. */
+function useLocked(editor: Editor | null, htmlController?: HtmlEditorController | null): boolean {
+  const { editorMode } = useEditorStore();
+  return htmlController ? editorMode === "view" : isLocked(editor);
+}
+
+const escapeHtml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -239,7 +250,7 @@ const withExtension = (path: string, format: DocumentFormat) =>
   `${path.replace(KNOWN_EXTENSION, "")}${FORMAT_LABELS[format].extensions[0]}`;
 const safeName = (name: string) => name.replace(/[\\/:*?"<>|]/g, "_").trim();
 
-function SaveModal({ onClose }: BodyProps) {
+function SaveModal({ htmlController, onClose }: BodyProps) {
   const store = useEditorStore();
   const tab = store.activeTab;
   const [format, setFormat] = useState<DocumentFormat>(tab.currentFormat);
@@ -262,6 +273,8 @@ function SaveModal({ onClose }: BodyProps) {
   const run = async (task: () => Promise<unknown>) => {
     setBusy(true);
     try {
+      // Commits pending canvas edits before the document is serialized.
+      htmlController?.flush();
       await task();
       onClose();
     } catch {
@@ -353,13 +366,20 @@ const TABLE_PRESETS: ReadonlyArray<{ preset: TableBorderPreset; label: string }>
   { preset: "horizontal", label: "가로선" },
 ];
 
-function TableModal({ editor, onClose }: BodyProps) {
+function TableModal({ editor, htmlController, onClose }: BodyProps) {
   const [rows, setRows] = useState(3);
   const [cols, setCols] = useState(3);
   const [header, setHeader] = useState(true);
   const [preset, setPreset] = useState<TableBorderPreset>("all");
+  const locked = useLocked(editor, htmlController);
 
   const insert = (r: number, c: number) => {
+    if (htmlController) {
+      if (locked) return;
+      htmlController.insertTable(Math.round(r), Math.round(c));
+      onClose();
+      return;
+    }
     if (isLocked(editor)) return;
     const inserted = editor
       .chain()
@@ -404,22 +424,24 @@ function TableModal({ editor, onClose }: BodyProps) {
         <Num label="행 (1~20)" value={rows} min={1} max={MAX_ROWS} onChange={setRows} />
         <Num label="열 (1~12)" value={cols} min={1} max={MAX_COLS} onChange={setCols} />
       </div>
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        <Check label="머리글 행 포함" checked={header} onChange={setHeader} />
-        <span className="ml-auto text-xs">테두리</span>
-        {TABLE_PRESETS.map((p) => (
-          <button
-            key={p.preset}
-            type="button"
-            aria-pressed={preset === p.preset}
-            className={preset === p.preset ? SELECTED : PLAIN}
-            onClick={() => setPreset(p.preset)}
-          >
-            {p.label}
-          </button>
-        ))}
-      </div>
-      <Actions onClose={onClose} label="삽입" disabled={isLocked(editor)} onSubmit={() => insert(rows, cols)} />
+      {!htmlController && (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <Check label="머리글 행 포함" checked={header} onChange={setHeader} />
+          <span className="ml-auto text-xs">테두리</span>
+          {TABLE_PRESETS.map((p) => (
+            <button
+              key={p.preset}
+              type="button"
+              aria-pressed={preset === p.preset}
+              className={preset === p.preset ? SELECTED : PLAIN}
+              onClick={() => setPreset(p.preset)}
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
+      )}
+      <Actions onClose={onClose} label="삽입" disabled={locked} onSubmit={() => insert(rows, cols)} />
     </>
   );
 }
@@ -452,13 +474,20 @@ function loadRecentSymbols(): string[] {
   }
 }
 
-function SymbolModal({ editor, onClose }: BodyProps) {
+function SymbolModal({ editor, htmlController, onClose }: BodyProps) {
   const [group, setGroup] = useState(0);
   const [recent, setRecent] = useState(loadRecentSymbols);
+  const locked = useLocked(editor, htmlController);
   const insert = (symbol: string) => {
-    if (isLocked(editor)) return;
-    // No editor focus, so several symbols can be inserted in a row.
-    editor.view.dispatch(editor.state.tr.insertText(symbol).scrollIntoView());
+    if (htmlController) {
+      if (locked) return;
+      // Recent symbols come from localStorage, so they are escaped like any user text.
+      htmlController.insertHtml(escapeHtml(symbol));
+    } else {
+      if (isLocked(editor)) return;
+      // No editor focus, so several symbols can be inserted in a row.
+      editor.view.dispatch(editor.state.tr.insertText(symbol).scrollIntoView());
+    }
     const next = [symbol, ...recent.filter((item) => item !== symbol)].slice(0, RECENT_SYMBOLS_MAX);
     setRecent(next);
     try {
@@ -471,7 +500,7 @@ function SymbolModal({ editor, onClose }: BodyProps) {
     <button
       key={symbol}
       type="button"
-      disabled={isLocked(editor)}
+      disabled={locked}
       className={`${PLAIN} !px-0 text-base`}
       onClick={() => insert(symbol)}
     >
@@ -982,22 +1011,29 @@ function normalizeUrl(raw: string): string | null {
   return /^([a-z][a-z0-9+.-]*:|#|\/|\.)/i.test(url) ? url : `https://${url}`;
 }
 
-function LinkModal({ editor, onClose }: BodyProps) {
-  const [url, setUrl] = useState<string>(() => editor?.getAttributes("link").href ?? "");
+function LinkModal({ editor, htmlController, onClose }: BodyProps) {
+  const [url, setUrl] = useState<string>(() => (htmlController ? "" : (editor?.getAttributes("link").href ?? "")));
   const [text, setText] = useState("");
   const original = useRef("");
   const href = normalizeUrl(url);
-  const hasLink = editor?.isActive("link") ?? false;
+  const hasLink = !htmlController && (editor?.isActive("link") ?? false);
+  const locked = useLocked(editor, htmlController);
 
   useEffect(() => {
-    if (!editor) return;
+    if (!editor || htmlController) return;
     if (editor.state.selection.empty && editor.isActive("link")) editor.commands.extendMarkRange("link");
     const { from, to } = editor.state.selection;
     original.current = editor.state.doc.textBetween(from, to, " ");
     setText(original.current);
-  }, [editor]);
+  }, [editor, htmlController]);
 
   const submit = () => {
+    if (htmlController) {
+      if (locked || !href) return;
+      htmlController.insertLink(href, text || undefined);
+      onClose();
+      return;
+    }
     if (isLocked(editor) || !href) return;
     const label = text || url.trim();
     if (!editor.state.selection.empty && label === original.current) {
@@ -1034,8 +1070,8 @@ function LinkModal({ editor, onClose }: BodyProps) {
       </div>
       {/* Enables submitting with Enter. */}
       <button type="submit" hidden />
-      <Actions onClose={onClose} disabled={isLocked(editor) || !href} onSubmit={submit}>
-        {hasLink && !isLocked(editor) && (
+      <Actions onClose={onClose} disabled={locked || !href} onSubmit={submit}>
+        {hasLink && !locked && (
           <button
             type="button"
             className={`${PLAIN} mr-auto`}
@@ -1054,11 +1090,12 @@ function LinkModal({ editor, onClose }: BodyProps) {
 
 /* ---------------------------------- Image --------------------------------- */
 
-function ImageModal({ editor, onClose }: BodyProps) {
+function ImageModal({ editor, htmlController, onClose }: BodyProps) {
   const store = useEditorStore();
   const [current] = useState<Record<string, any> | null>(() =>
-    editor?.isActive("resizableImage") ? editor.getAttributes("resizableImage") : null,
+    !htmlController && editor?.isActive("resizableImage") ? editor.getAttributes("resizableImage") : null,
   );
+  const locked = useLocked(editor, htmlController);
   const [src, setSrc] = useState<string>(current?.src ?? "");
   const [widthMm, setWidthMm] = useState<number>(current?.widthMm ?? 100);
   const [align, setAlign] = useState<string>(current?.align ?? "center");
@@ -1080,6 +1117,12 @@ function ImageModal({ editor, onClose }: BodyProps) {
   };
 
   const submit = () => {
+    if (htmlController) {
+      if (locked || !src.trim()) return;
+      htmlController.insertImage(src.trim(), caption.trim() || undefined);
+      onClose();
+      return;
+    }
     if (isLocked(editor) || !src.trim()) return;
     const attrs = {
       src: src.trim(),
@@ -1115,31 +1158,33 @@ function ImageModal({ editor, onClose }: BodyProps) {
             onChange={(e) => setSrc(e.target.value)}
           />
         </Field>
-        <div className="grid grid-cols-2 gap-3">
-          <Num
-            label="너비 (mm)"
-            value={widthMm}
-            min={10}
-            max={400}
-            onChange={(v) => {
-              setWidthMm(v);
-              setSizeTouched(true);
-            }}
-          />
-          <Field label="정렬">
-            <select className={FIELD} value={align} onChange={(e) => setAlign(e.target.value)}>
-              <option value="left">왼쪽</option>
-              <option value="center">가운데</option>
-              <option value="right">오른쪽</option>
-            </select>
-          </Field>
-        </div>
-        <Field label="캡션">
+        {!htmlController && (
+          <div className="grid grid-cols-2 gap-3">
+            <Num
+              label="너비 (mm)"
+              value={widthMm}
+              min={10}
+              max={400}
+              onChange={(v) => {
+                setWidthMm(v);
+                setSizeTouched(true);
+              }}
+            />
+            <Field label="정렬">
+              <select className={FIELD} value={align} onChange={(e) => setAlign(e.target.value)}>
+                <option value="left">왼쪽</option>
+                <option value="center">가운데</option>
+                <option value="right">오른쪽</option>
+              </select>
+            </Field>
+          </div>
+        )}
+        <Field label={htmlController ? "대체 텍스트" : "캡션"}>
           <input className={FIELD} value={caption} onChange={(e) => setCaption(e.target.value)} />
         </Field>
         {src && <img src={src} alt="미리보기" className="mx-auto max-h-40 object-contain" />}
       </div>
-      <Actions onClose={onClose} label={current ? "수정" : "삽입"} disabled={isLocked(editor) || !src.trim()} onSubmit={submit} />
+      <Actions onClose={onClose} label={current ? "수정" : "삽입"} disabled={locked || !src.trim()} onSubmit={submit} />
     </>
   );
 }
@@ -1219,10 +1264,20 @@ function collectStats(editor: Editor) {
   };
 }
 
-function WordCountModal({ editor, onClose }: BodyProps) {
-  const [stats] = useState(() => (editor ? collectStats(editor) : null));
+function WordCountModal({ editor, htmlController, onClose }: BodyProps) {
+  const [metrics] = useState(() => htmlController?.getMetrics() ?? null);
+  const [stats] = useState(() => (!htmlController && editor ? collectStats(editor) : null));
   const n = (value: number) => value.toLocaleString("ko-KR");
-  const rows: Array<[string, string]> = !stats
+  const rows: Array<[string, string]> = metrics
+    ? [
+        ["글자 수 (공백 포함)", `${n(metrics.chars)}자`],
+        ["글자 수 (공백 제외)", `${n(metrics.charsNoSpace)}자`],
+        ["단어 수", `${n(metrics.words)}개`],
+        ["쪽 수", `${n(metrics.pages)}쪽`],
+        ["200자 원고지", `${n(Math.ceil(metrics.chars / 200))}매`],
+        ["UTF-8 바이트", `${n(metrics.bytes)} B`],
+      ]
+    : !stats
     ? []
     : [
         ["글자 수 (공백 포함)", `${n(stats.withSpaces)}자`],
@@ -1253,7 +1308,7 @@ function WordCountModal({ editor, onClose }: BodyProps) {
 
 /* ----------------------------- Version history ---------------------------- */
 
-function VersionHistoryModal({ onClose }: BodyProps) {
+function VersionHistoryModal({ htmlController, onClose }: BodyProps) {
   const store = useEditorStore();
   const [label, setLabel] = useState("");
   const { snapshots } = store.activeTab;
@@ -1271,6 +1326,7 @@ function VersionHistoryModal({ onClose }: BodyProps) {
           type="button"
           className={PRIMARY}
           onClick={() => {
+            htmlController?.flush();
             store.saveSnapshot(label);
             setLabel("");
           }}
@@ -1290,6 +1346,8 @@ function VersionHistoryModal({ onClose }: BodyProps) {
                 className={`${PLAIN} w-full text-left`}
                 onClick={() => {
                   if (!window.confirm(`'${s.label}' 버전을 복원할까요? 저장하지 않은 현재 내용은 사라집니다.`)) return;
+                  // Flushed first, so a pending canvas edit cannot overwrite the restored HTML.
+                  htmlController?.flush();
                   store.restoreSnapshot(s.id);
                   onClose();
                 }}
@@ -1413,11 +1471,18 @@ const TITLES: Record<Exclude<ActiveModal, null>, string> = {
 
 const WIDE: ReadonlySet<ActiveModal> = new Set<ActiveModal>(["save", "pageSetup", "shortcuts", "math"]);
 
-export default function Modals({ activeModal, onClose, editor, initialMath, onAddComment }: ModalsProps) {
+export default function Modals({
+  activeModal,
+  onClose,
+  editor,
+  htmlController = null,
+  initialMath,
+  onAddComment,
+}: ModalsProps) {
   const { activeTabId } = useEditorStore();
   if (!activeModal) return null;
 
-  const props: BodyProps = { editor, onClose };
+  const props: BodyProps = { editor, htmlController, onClose };
   const renderBody = () => {
     switch (activeModal) {
       case "save":

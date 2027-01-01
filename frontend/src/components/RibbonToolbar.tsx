@@ -90,6 +90,7 @@ import {
   type ParagraphStyle,
   type TextStyle,
 } from "../types/document";
+import type { HtmlEditorController, HtmlSelectionState } from "../types/htmlEditor";
 import type { MenuModalName } from "./MenuBar";
 
 /** MenuBar's modals plus the two that only the ribbon opens. */
@@ -103,6 +104,8 @@ export interface RibbonToolbarProps {
   onAddComment: () => void;
   onInsertImage: () => void;
   onEditLink?: () => void;
+  /** Set while the HTML visual canvas is the active editor. */
+  htmlController?: HtmlEditorController | null;
 }
 
 /* -------------------------------- Constants ------------------------------- */
@@ -188,6 +191,17 @@ const PAINTER_MARKS = [
 ];
 const CLEARABLE_MARKS = [...PAINTER_MARKS, "code"];
 
+const UNSUPPORTED_HINT = "표준 문서 편집 모드에서 지원";
+
+const STYLE_BLOCK_TAGS: Record<QuickStyleKey, HtmlSelectionState["blockTag"]> = {
+  p: "p",
+  h1: "h1",
+  h2: "h2",
+  h3: "h3",
+  quote: "blockquote",
+  code: "pre",
+};
+
 /* ------------------------------ Format painter ---------------------------- */
 
 /** `""` / `0` mean "not set", so painting does not force default values. */
@@ -251,16 +265,18 @@ interface BtnProps {
   disabled?: boolean;
   shortcut?: string;
   className?: string;
+  /** Disables the control and explains why in the tooltip. */
+  unsupported?: boolean;
 }
 
-function Btn({ label, onClick, icon, children, active, disabled, shortcut, className = "" }: BtnProps) {
+function Btn({ label, onClick, icon, children, active, disabled, shortcut, className = "", unsupported }: BtnProps) {
   return (
     <button
       type="button"
-      title={shortcut ? `${label} (${shortcut})` : label}
+      title={unsupported ? UNSUPPORTED_HINT : shortcut ? `${label} (${shortcut})` : label}
       aria-label={label}
       aria-pressed={active}
-      disabled={disabled}
+      disabled={disabled || unsupported}
       // Keeps the editor selection while using the toolbar.
       onMouseDown={(event) => event.preventDefault()}
       onClick={onClick}
@@ -295,10 +311,11 @@ interface DropdownProps {
   label: string;
   trigger: ReactNode;
   disabled?: boolean;
+  unsupported?: boolean;
   children: (close: () => void) => ReactNode;
 }
 
-function Dropdown({ label, trigger, disabled, children }: DropdownProps) {
+function Dropdown({ label, trigger, disabled, unsupported, children }: DropdownProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -320,11 +337,11 @@ function Dropdown({ label, trigger, disabled, children }: DropdownProps) {
 
   return (
     <div ref={rootRef} className="relative">
-      <Btn label={label} disabled={disabled} active={open} onClick={() => setOpen(!open)}>
+      <Btn label={label} disabled={disabled} unsupported={unsupported} active={open} onClick={() => setOpen(!open)}>
         {trigger}
         <ChevronDown size={11} />
       </Btn>
-      {open && !disabled && (
+      {open && !disabled && !unsupported && (
         <div className={`absolute left-0 top-full z-40 mt-1 w-max rounded-lg border p-2 shadow-xl ${SURFACE}`}>
           {children(() => setOpen(false))}
         </div>
@@ -339,16 +356,18 @@ interface ColorMenuProps {
   colors: string[];
   value: string | null;
   disabled: boolean;
+  unsupported?: boolean;
   clearLabel: string;
   /** `focus` is false while the native picker is open. */
   onPick: (color: string | null, focus: boolean) => void;
 }
 
-function ColorMenu({ label, icon, colors, value, disabled, clearLabel, onPick }: ColorMenuProps) {
+function ColorMenu({ label, icon, colors, value, disabled, unsupported, clearLabel, onPick }: ColorMenuProps) {
   return (
     <Dropdown
       label={label}
       disabled={disabled}
+      unsupported={unsupported}
       trigger={
         <span className="flex flex-col items-center">
           {icon}
@@ -407,6 +426,7 @@ interface StepperProps {
   value: number;
   unit?: string;
   disabled: boolean;
+  unsupported?: boolean;
   listId?: string;
   decreaseShortcut?: string;
   increaseShortcut?: string;
@@ -416,7 +436,7 @@ interface StepperProps {
 
 /** `- value +` control with a typeable value, committed on Enter or blur. */
 function Stepper(props: StepperProps) {
-  const { label, value, unit, disabled, listId, onStep, onCommit } = props;
+  const { label, value, unit, disabled, unsupported, listId, onStep, onCommit } = props;
   const [draft, setDraft] = useState<string | null>(null);
 
   const commit = (focus: boolean) => {
@@ -427,15 +447,15 @@ function Stepper(props: StepperProps) {
   };
 
   return (
-    <div className="flex items-center" title={label}>
-      <Btn label={`${label} 줄이기`} shortcut={props.decreaseShortcut} disabled={disabled} onClick={() => onStep(-1)}>
+    <div className="flex items-center" title={unsupported ? UNSUPPORTED_HINT : label}>
+      <Btn label={`${label} 줄이기`} shortcut={props.decreaseShortcut} disabled={disabled} unsupported={unsupported} onClick={() => onStep(-1)}>
         <Minus size={12} />
       </Btn>
       <input
         aria-label={label}
         list={listId}
         inputMode="decimal"
-        disabled={disabled}
+        disabled={disabled || unsupported}
         value={draft ?? String(value)}
         onFocus={(event) => event.target.select()}
         onChange={(event) => setDraft(event.target.value)}
@@ -447,7 +467,7 @@ function Stepper(props: StepperProps) {
         className={`${FIELD} w-[3.4rem] px-1 text-center tabular-nums`}
       />
       {unit && <span className="ml-0.5 text-[10px] text-slate-400">{unit}</span>}
-      <Btn label={`${label} 늘리기`} shortcut={props.increaseShortcut} disabled={disabled} onClick={() => onStep(1)}>
+      <Btn label={`${label} 늘리기`} shortcut={props.increaseShortcut} disabled={disabled} unsupported={unsupported} onClick={() => onStep(1)}>
         <Plus size={12} />
       </Btn>
     </div>
@@ -463,15 +483,20 @@ export default function RibbonToolbar({
   onAddComment,
   onInsertImage,
   onEditLink,
+  htmlController = null,
 }: RibbonToolbarProps) {
   const store = useEditorStore();
   const { editorMode, ribbonCollapsed, activeRibbonTab, viewLayout, rightSidebarTab, formatPainter } = store;
   const [, rerender] = useReducer((n: number) => n + 1, 0);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const locked = !editor || editorMode === "view";
-  const inTable = !locked && editor.isActive("table");
+  const htmlMode = Boolean(htmlController);
+  const htmlSel = htmlController ? htmlController.getSelectionState() : null;
+  const locked = editorMode === "view" || (!htmlMode && !editor);
+  const inTable = !htmlMode && !locked && !!editor && editor.isActive("table");
   const tableLocked = !inTable;
+
+  useEffect(() => (htmlController ? htmlController.subscribe(rerender) : undefined), [htmlController]);
 
   useEffect(() => {
     if (!editor) return;
@@ -484,7 +509,7 @@ export default function RibbonToolbar({
   const chain = () => editor!.chain().focus();
 
   const toggleFormatPainter = () => {
-    if (!editor || locked) return;
+    if (!editor || locked || htmlMode) return;
     if (formatPainter) {
       store.setFormatPainter(null);
       return;
@@ -555,22 +580,30 @@ export default function RibbonToolbar({
 
   /* ----------------------------- Current values ---------------------------- */
 
-  const textAttrs: Record<string, any> = editor?.getAttributes("textStyle") ?? {};
-  const fontFamily: string = textAttrs.fontFamily ?? DEFAULT_TEXT_STYLE.fontFamily;
-  const fontSize: number = textAttrs.fontSizePt ?? DEFAULT_TEXT_STYLE.fontSizePt;
+  const textAttrs: Record<string, any> = (!htmlMode && editor?.getAttributes("textStyle")) || {};
+  const fontFamily: string = htmlSel?.fontFamily ?? textAttrs.fontFamily ?? DEFAULT_TEXT_STYLE.fontFamily;
+  const fontSize: number = htmlSel?.fontSizePt ?? textAttrs.fontSizePt ?? DEFAULT_TEXT_STYLE.fontSizePt;
   const letterSpacing: number = textAttrs.letterSpacingPct ?? 0;
   const charScale: number = textAttrs.charScalePct ?? 100;
-  const textColor: string | null = textAttrs.color ?? null;
-  const highlight: string | null = editor?.getAttributes("highlight").color ?? null;
+  const textColor: string | null = htmlSel ? htmlSel.color : (textAttrs.color ?? null);
+  const highlight: string | null = htmlSel
+    ? htmlSel.highlight
+    : (editor?.getAttributes("highlight").color ?? null);
 
-  const blockAttrs: Record<string, any> = editor?.getAttributes(
-    editor.isActive("heading") ? "heading" : "paragraph",
-  ) ?? {};
+  const blockAttrs: Record<string, any> =
+    (!htmlMode && editor?.getAttributes(editor.isActive("heading") ? "heading" : "paragraph")) || {};
   const lineHeight: number = blockAttrs.lineHeight ?? 160;
 
-  const isActive = (name: string, attrs?: Record<string, unknown>) => !!editor?.isActive(name, attrs);
+  const isActive = (name: string, attrs?: Record<string, unknown>) =>
+    !htmlMode && !!editor?.isActive(name, attrs);
 
-  const currentStyle: QuickStyleKey = isActive("codeBlock")
+  const htmlStyle = htmlSel
+    ? QUICK_STYLES.find((style) => STYLE_BLOCK_TAGS[style.key] === htmlSel.blockTag)?.key
+    : undefined;
+
+  const currentStyle: QuickStyleKey = htmlStyle
+    ? htmlStyle
+    : isActive("codeBlock")
     ? "code"
     : isActive("blockquote")
       ? "quote"
@@ -585,6 +618,10 @@ export default function RibbonToolbar({
   /* -------------------------------- Actions -------------------------------- */
 
   const applyStyle = (key: QuickStyleKey) => {
+    if (htmlController) {
+      htmlController.setBlockTag(STYLE_BLOCK_TAGS[key]);
+      return;
+    }
     if (key === currentStyle && key !== "p") return;
     const next = chain();
     if (currentStyle === "quote") next.unsetBlockquote();
@@ -596,6 +633,10 @@ export default function RibbonToolbar({
   };
 
   const indent = (direction: 1 | -1) => {
+    if (htmlController) {
+      htmlController.exec(direction > 0 ? "indent" : "outdent");
+      return;
+    }
     const listItem = isActive("taskItem") ? "taskItem" : isActive("listItem") ? "listItem" : null;
     if (listItem) {
       if (direction > 0) chain().sinkListItem(listItem).run();
@@ -609,18 +650,42 @@ export default function RibbonToolbar({
   };
 
   const clearFormatting = () => {
+    if (htmlController) {
+      htmlController.clearFormatting();
+      return;
+    }
     const next = chain();
     CLEARABLE_MARKS.forEach((mark) => next.unsetMark(mark));
     next.run();
   };
 
   const setSize = (pt: number, focus: boolean) => {
+    if (htmlController) {
+      htmlController.setFontSizePt(pt);
+      return;
+    }
     const next = editor!.chain();
     if (focus) next.focus();
     next.setFontSizePt(pt).run();
   };
 
+  const setFont = (font: string) => {
+    if (htmlController) htmlController.setFontFamily(font);
+    else chain().setFontFamily(font).run();
+  };
+
+  /** Runs `command` on the HTML canvas, or `tiptap` in the standard editor. */
+  const execOr = (command: string, tiptap: () => void) => {
+    if (htmlController) htmlController.exec(command);
+    else tiptap();
+  };
+
   const pickTextColor = (color: string | null, focus: boolean) => {
+    if (htmlController) {
+      // The controller has no "unset", so the default swatch stands in for it.
+      htmlController.setTextColor(color ?? TEXT_COLORS[0]!);
+      return;
+    }
     const next = editor!.chain();
     if (focus) next.focus();
     if (color) next.setColor(color).run();
@@ -628,6 +693,10 @@ export default function RibbonToolbar({
   };
 
   const pickHighlight = (color: string | null, focus: boolean) => {
+    if (htmlController) {
+      htmlController.setHighlightColor(color);
+      return;
+    }
     const next = editor!.chain();
     if (focus) next.focus();
     if (color) next.setHighlight({ color }).run();
@@ -637,14 +706,19 @@ export default function RibbonToolbar({
   const uploadImage = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = "";
-    if (!file || !editor) return;
+    if (!file || (!htmlController && !editor)) return;
     if (!file.type.startsWith("image/")) {
       store.showToast("이미지 파일만 삽입할 수 있습니다.", "error");
       return;
     }
     const reader = new FileReader();
     reader.onload = () => {
-      if (editor.isDestroyed || typeof reader.result !== "string") return;
+      if (typeof reader.result !== "string") return;
+      if (htmlController) {
+        htmlController.insertImage(reader.result, file.name);
+        return;
+      }
+      if (!editor || editor.isDestroyed) return;
       editor
         .chain()
         .focus()
@@ -693,15 +767,15 @@ export default function RibbonToolbar({
         label="실행 취소"
         shortcut="Ctrl+Z"
         icon={<Undo2 size={15} />}
-        disabled={locked || !editor?.can().undo()}
-        onClick={() => chain().undo().run()}
+        disabled={locked || (!htmlMode && !editor?.can().undo())}
+        onClick={() => execOr("undo", () => chain().undo().run())}
       />
       <Btn
         label="다시 실행"
         shortcut="Ctrl+Y"
         icon={<Redo2 size={15} />}
-        disabled={locked || !editor?.can().redo()}
-        onClick={() => chain().redo().run()}
+        disabled={locked || (!htmlMode && !editor?.can().redo())}
+        onClick={() => execOr("redo", () => chain().redo().run())}
       />
     </>
   );
@@ -712,7 +786,7 @@ export default function RibbonToolbar({
         aria-label="글꼴"
         disabled={locked}
         value={fontFamily}
-        onChange={(event) => chain().setFontFamily(event.target.value).run()}
+        onChange={(event) => setFont(event.target.value)}
         className={`${FIELD} w-32`}
       >
         {!FONTS.includes(fontFamily) && <option value={fontFamily}>{fontFamily}</option>}
@@ -750,10 +824,10 @@ export default function RibbonToolbar({
 
   const basicMarks = (
     <>
-      <Btn label="진하게" shortcut="Ctrl+B" icon={<Bold size={15} />} disabled={locked} active={isActive("bold")} onClick={() => chain().toggleBold().run()} />
-      <Btn label="기울임" shortcut="Ctrl+I" icon={<Italic size={15} />} disabled={locked} active={isActive("italic")} onClick={() => chain().toggleItalic().run()} />
-      <Btn label="밑줄" shortcut="Ctrl+U" icon={<Underline size={15} />} disabled={locked} active={isActive("underline")} onClick={() => chain().toggleUnderline().run()} />
-      <Btn label="취소선" icon={<Strikethrough size={15} />} disabled={locked} active={isActive("strike")} onClick={() => chain().toggleStrike().run()} />
+      <Btn label="진하게" shortcut="Ctrl+B" icon={<Bold size={15} />} disabled={locked} active={htmlSel?.bold ?? isActive("bold")} onClick={() => execOr("bold", () => chain().toggleBold().run())} />
+      <Btn label="기울임" shortcut="Ctrl+I" icon={<Italic size={15} />} disabled={locked} active={htmlSel?.italic ?? isActive("italic")} onClick={() => execOr("italic", () => chain().toggleItalic().run())} />
+      <Btn label="밑줄" shortcut="Ctrl+U" icon={<Underline size={15} />} disabled={locked} active={htmlSel?.underline ?? isActive("underline")} onClick={() => execOr("underline", () => chain().toggleUnderline().run())} />
+      <Btn label="취소선" icon={<Strikethrough size={15} />} disabled={locked} active={htmlSel?.strikethrough ?? isActive("strike")} onClick={() => execOr("strikeThrough", () => chain().toggleStrike().run())} />
     </>
   );
 
@@ -786,16 +860,20 @@ export default function RibbonToolbar({
       label={label}
       icon={<Icon size={15} />}
       disabled={locked}
-      active={!!editor?.isActive({ align })}
-      onClick={() => chain().setParagraphAlign(align).run()}
+      unsupported={htmlMode && align === "distribute"}
+      active={htmlSel ? htmlSel.align === align : !!editor?.isActive({ align })}
+      onClick={() => {
+        if (!htmlController) chain().setParagraphAlign(align).run();
+        else if (align !== "distribute") htmlController.setAlign(align);
+      }}
     />
   ));
 
   const lineHeightSelect = (
     <select
       aria-label="줄 간격"
-      title="줄 간격"
-      disabled={locked}
+      title={htmlMode ? UNSUPPORTED_HINT : "줄 간격"}
+      disabled={locked || htmlMode}
       value={lineHeight}
       onChange={(event) => chain().setLineHeightPct(Number(event.target.value)).run()}
       className={`${FIELD} w-[4.5rem]`}
@@ -811,9 +889,9 @@ export default function RibbonToolbar({
 
   const listButtons = (
     <>
-      <Btn label="글머리표 목록" icon={<List size={15} />} disabled={locked} active={isActive("bulletList")} onClick={() => chain().toggleBulletList().run()} />
-      <Btn label="번호 목록" icon={<ListOrdered size={15} />} disabled={locked} active={isActive("orderedList")} onClick={() => chain().toggleOrderedList().run()} />
-      <Btn label="할 일 체크리스트" icon={<ListTodo size={15} />} disabled={locked} active={isActive("taskList")} onClick={() => chain().toggleTaskList().run()} />
+      <Btn label="글머리표 목록" icon={<List size={15} />} disabled={locked} active={htmlSel?.unorderedList ?? isActive("bulletList")} onClick={() => execOr("insertUnorderedList", () => chain().toggleBulletList().run())} />
+      <Btn label="번호 목록" icon={<ListOrdered size={15} />} disabled={locked} active={htmlSel?.orderedList ?? isActive("orderedList")} onClick={() => execOr("insertOrderedList", () => chain().toggleOrderedList().run())} />
+      <Btn label="할 일 체크리스트" icon={<ListTodo size={15} />} disabled={locked} unsupported={htmlMode} active={isActive("taskList")} onClick={() => chain().toggleTaskList().run()} />
     </>
   );
 
@@ -871,7 +949,7 @@ export default function RibbonToolbar({
         <Btn label="표 삽입" icon={<TableIcon size={15} />} disabled={locked} onClick={() => onOpenModal("table")} />
         <Btn label="링크" shortcut="Ctrl+K" icon={<LinkIcon size={15} />} disabled={locked} active={isActive("link")} onClick={openLink} />
         <Btn label="이미지" icon={<ImageIcon size={15} />} disabled={locked} onClick={onInsertImage} />
-        <Btn label="댓글 달기" icon={<MessageSquarePlus size={15} />} disabled={locked || editor?.state.selection.empty} onClick={addComment} />
+        <Btn label="댓글 달기" icon={<MessageSquarePlus size={15} />} disabled={locked || editor?.state.selection.empty} unsupported={htmlMode} onClick={addComment} />
         <Btn label="찾기" shortcut="Ctrl+F" icon={<Search size={15} />} active={rightSidebarTab === "find"} onClick={() => store.setRightSidebarTab("find")} />
         {collapseButton}
       </div>
@@ -889,7 +967,8 @@ export default function RibbonToolbar({
           shortcut="Alt+C"
           icon={<Paintbrush size={15} />}
           disabled={locked}
-          active={!!formatPainter}
+          unsupported={htmlMode}
+          active={!htmlMode && !!formatPainter}
           onClick={toggleFormatPainter}
         />
       </Group>
@@ -915,8 +994,8 @@ export default function RibbonToolbar({
           {sizeList}
           <div className="flex items-center gap-0.5">
             {basicMarks}
-            <Btn label="위 첨자" icon={<Superscript size={15} />} disabled={locked} active={isActive("superscript")} onClick={() => chain().unsetSubscript().toggleSuperscript().run()} />
-            <Btn label="아래 첨자" icon={<Subscript size={15} />} disabled={locked} active={isActive("subscript")} onClick={() => chain().unsetSuperscript().toggleSubscript().run()} />
+            <Btn label="위 첨자" icon={<Superscript size={15} />} disabled={locked} active={htmlSel?.superscript ?? isActive("superscript")} onClick={() => execOr("superscript", () => chain().unsetSubscript().toggleSuperscript().run())} />
+            <Btn label="아래 첨자" icon={<Subscript size={15} />} disabled={locked} active={htmlSel?.subscript ?? isActive("subscript")} onClick={() => execOr("subscript", () => chain().unsetSuperscript().toggleSubscript().run())} />
             {colorControls}
             <Btn label="서식 지우기" icon={<RemoveFormatting size={15} />} disabled={locked} onClick={clearFormatting} />
           </div>
@@ -931,6 +1010,7 @@ export default function RibbonToolbar({
               unit="%"
               value={letterSpacing}
               disabled={locked}
+              unsupported={htmlMode}
               decreaseShortcut="Alt+Shift+N"
               increaseShortcut="Alt+Shift+W"
               onStep={(delta) => chain().adjustLetterSpacingPct(delta).run()}
@@ -948,6 +1028,7 @@ export default function RibbonToolbar({
               unit="%"
               value={charScale}
               disabled={locked}
+              unsupported={htmlMode}
               decreaseShortcut="Alt+Shift+J"
               increaseShortcut="Alt+Shift+K"
               onStep={(delta) => chain().adjustCharScalePct(delta).run()}
@@ -982,14 +1063,15 @@ export default function RibbonToolbar({
         <Btn label="표 삽입" icon={<TableIcon size={15} />} disabled={locked} onClick={() => onOpenModal("table")}>표</Btn>
         <Btn label="이미지 업로드" icon={<ImageIcon size={15} />} disabled={locked} onClick={() => fileRef.current?.click()}>그림</Btn>
         <Btn label="하이퍼링크" shortcut="Ctrl+K" icon={<LinkIcon size={15} />} disabled={locked} active={isActive("link")} onClick={openLink}>링크</Btn>
-        <Btn label="LaTeX 수식" icon={<Sigma size={15} />} disabled={locked} onClick={() => onOpenModal("math")}>수식</Btn>
+        <Btn label="LaTeX 수식" icon={<Sigma size={15} />} disabled={locked} unsupported={htmlMode} onClick={() => onOpenModal("math")}>수식</Btn>
       </Group>
       <Group label="글상자 · 칩">
-        <Btn label="콜아웃 글상자" icon={<Square size={15} />} disabled={locked} onClick={insertCallout}>글상자</Btn>
-        <Btn label="날짜 스마트 칩" icon={<Calendar size={15} />} disabled={locked} onClick={() => insertChip("date", new Date().toLocaleDateString("ko-KR"))}>날짜</Btn>
+        <Btn label="콜아웃 글상자" icon={<Square size={15} />} disabled={locked} unsupported={htmlMode} onClick={insertCallout}>글상자</Btn>
+        <Btn label="날짜 스마트 칩" icon={<Calendar size={15} />} disabled={locked} unsupported={htmlMode} onClick={() => insertChip("date", new Date().toLocaleDateString("ko-KR"))}>날짜</Btn>
         <Dropdown
           label="상태 스마트 칩"
           disabled={locked}
+          unsupported={htmlMode}
           trigger={
             <>
               <Tag size={15} />
@@ -1017,8 +1099,8 @@ export default function RibbonToolbar({
       </Group>
       <Group label="기호 · 나누기">
         <Btn label="한글 문자표 / 특수기호" icon={<Omega size={15} />} disabled={locked} onClick={() => onOpenModal("symbol")}>문자표</Btn>
-        <Btn label="가로 구분선" icon={<Minus size={15} />} disabled={locked} onClick={() => chain().setHorizontalRule().run()}>구분선</Btn>
-        <Btn label="쪽 나누기" shortcut="Ctrl+Enter" disabled={locked} onClick={() => chain().setPageBreak().run()}>쪽 나누기</Btn>
+        <Btn label="가로 구분선" icon={<Minus size={15} />} disabled={locked} onClick={() => execOr("insertHorizontalRule", () => chain().setHorizontalRule().run())}>구분선</Btn>
+        <Btn label="쪽 나누기" shortcut="Ctrl+Enter" disabled={locked} unsupported={htmlMode} onClick={() => chain().setPageBreak().run()}>쪽 나누기</Btn>
       </Group>
     </>
   );
@@ -1177,20 +1259,20 @@ export default function RibbonToolbar({
     <>
       <Group label="행 · 열">
         <Btn label="표 삽입" icon={<TableIcon size={15} />} disabled={locked} onClick={() => onOpenModal("table")} />
-        <Btn label="위에 행 추가" disabled={tableLocked} onClick={() => chain().addRowBefore().run()}>행 위</Btn>
-        <Btn label="아래에 행 추가" disabled={tableLocked} onClick={() => chain().addRowAfter().run()}>행 아래</Btn>
-        <Btn label="왼쪽에 열 추가" disabled={tableLocked} onClick={() => chain().addColumnBefore().run()}>열 좌</Btn>
-        <Btn label="오른쪽에 열 추가" disabled={tableLocked} onClick={() => chain().addColumnAfter().run()}>열 우</Btn>
+        <Btn label="위에 행 추가" disabled={tableLocked} unsupported={htmlMode} onClick={() => chain().addRowBefore().run()}>행 위</Btn>
+        <Btn label="아래에 행 추가" disabled={tableLocked} unsupported={htmlMode} onClick={() => chain().addRowAfter().run()}>행 아래</Btn>
+        <Btn label="왼쪽에 열 추가" disabled={tableLocked} unsupported={htmlMode} onClick={() => chain().addColumnBefore().run()}>열 좌</Btn>
+        <Btn label="오른쪽에 열 추가" disabled={tableLocked} unsupported={htmlMode} onClick={() => chain().addColumnAfter().run()}>열 우</Btn>
       </Group>
       <Group label="삭제">
-        <Btn label="행 삭제" disabled={tableLocked} onClick={() => chain().deleteRow().run()}>행</Btn>
-        <Btn label="열 삭제" disabled={tableLocked} onClick={() => chain().deleteColumn().run()}>열</Btn>
-        <Btn label="표 삭제" disabled={tableLocked} onClick={() => chain().deleteTable().run()}>표</Btn>
+        <Btn label="행 삭제" disabled={tableLocked} unsupported={htmlMode} onClick={() => chain().deleteRow().run()}>행</Btn>
+        <Btn label="열 삭제" disabled={tableLocked} unsupported={htmlMode} onClick={() => chain().deleteColumn().run()}>열</Btn>
+        <Btn label="표 삭제" disabled={tableLocked} unsupported={htmlMode} onClick={() => chain().deleteTable().run()}>표</Btn>
       </Group>
       <Group label="셀">
-        <Btn label="셀 병합" shortcut="M" icon={<TableCellsMerge size={15} />} disabled={tableLocked || !editor?.can().mergeCells()} onClick={() => chain().mergeCells().run()}>병합</Btn>
-        <Btn label="셀 나누기" shortcut="S" icon={<TableCellsSplit size={15} />} disabled={tableLocked || !editor?.can().splitCell()} onClick={() => chain().splitCell().run()}>나누기</Btn>
-        <Btn label="헤더 행 전환" disabled={tableLocked} active={isActive("tableHeader")} onClick={() => chain().toggleHeaderRow().run()}>헤더 행</Btn>
+        <Btn label="셀 병합" shortcut="M" icon={<TableCellsMerge size={15} />} disabled={tableLocked || !editor?.can().mergeCells()} unsupported={htmlMode} onClick={() => chain().mergeCells().run()}>병합</Btn>
+        <Btn label="셀 나누기" shortcut="S" icon={<TableCellsSplit size={15} />} disabled={tableLocked || !editor?.can().splitCell()} unsupported={htmlMode} onClick={() => chain().splitCell().run()}>나누기</Btn>
+        <Btn label="헤더 행 전환" disabled={tableLocked} unsupported={htmlMode} active={isActive("tableHeader")} onClick={() => chain().toggleHeaderRow().run()}>헤더 행</Btn>
       </Group>
       <Group label="테두리">
         {BORDER_PRESETS.map(({ preset, label }) => (
@@ -1198,6 +1280,7 @@ export default function RibbonToolbar({
             key={preset}
             label={`테두리: ${label}`}
             disabled={tableLocked}
+            unsupported={htmlMode}
             onClick={() => {
               applyTableBorderPreset(editor!, preset);
               editor!.commands.focus();
@@ -1214,6 +1297,7 @@ export default function RibbonToolbar({
           colors={CELL_COLORS}
           value={editor?.getAttributes("tableCell").backgroundColor ?? editor?.getAttributes("tableHeader").backgroundColor ?? null}
           disabled={tableLocked}
+          unsupported={htmlMode}
           clearLabel="배경 없음"
           onPick={(color, focus) => {
             const next = editor!.chain();
@@ -1221,14 +1305,14 @@ export default function RibbonToolbar({
             next.setCellAttribute("backgroundColor", color).run();
           }}
         />
-        <Btn label="위쪽 맞춤" icon={<AlignVerticalJustifyStart size={15} />} disabled={tableLocked} onClick={() => chain().setCellAttribute("verticalAlign", "top").run()} />
-        <Btn label="세로 가운데 맞춤" icon={<AlignVerticalJustifyCenter size={15} />} disabled={tableLocked} onClick={() => chain().setCellAttribute("verticalAlign", "middle").run()} />
-        <Btn label="아래쪽 맞춤" icon={<AlignVerticalJustifyEnd size={15} />} disabled={tableLocked} onClick={() => chain().setCellAttribute("verticalAlign", "bottom").run()} />
+        <Btn label="위쪽 맞춤" icon={<AlignVerticalJustifyStart size={15} />} disabled={tableLocked} unsupported={htmlMode} onClick={() => chain().setCellAttribute("verticalAlign", "top").run()} />
+        <Btn label="세로 가운데 맞춤" icon={<AlignVerticalJustifyCenter size={15} />} disabled={tableLocked} unsupported={htmlMode} onClick={() => chain().setCellAttribute("verticalAlign", "middle").run()} />
+        <Btn label="아래쪽 맞춤" icon={<AlignVerticalJustifyEnd size={15} />} disabled={tableLocked} unsupported={htmlMode} onClick={() => chain().setCellAttribute("verticalAlign", "bottom").run()} />
       </Group>
       <Group label="블록 계산식">
-        <Btn label="블록 합계" icon={<Calculator size={15} />} disabled={!editor?.isActive("table")} onClick={() => showStats("sum")}>SUM</Btn>
-        <Btn label="블록 평균" disabled={!editor?.isActive("table")} onClick={() => showStats("avg")}>AVG</Btn>
-        <Btn label="블록 통계" icon={<ChartColumn size={15} />} disabled={!editor?.isActive("table")} onClick={() => showStats("all")}>통계</Btn>
+        <Btn label="블록 합계" icon={<Calculator size={15} />} disabled={!editor?.isActive("table")} unsupported={htmlMode} onClick={() => showStats("sum")}>SUM</Btn>
+        <Btn label="블록 평균" disabled={!editor?.isActive("table")} unsupported={htmlMode} onClick={() => showStats("avg")}>AVG</Btn>
+        <Btn label="블록 통계" icon={<ChartColumn size={15} />} disabled={!editor?.isActive("table")} unsupported={htmlMode} onClick={() => showStats("all")}>통계</Btn>
       </Group>
     </>
   );
@@ -1250,8 +1334,9 @@ export default function RibbonToolbar({
           ))}
         </Group>
         <Group label="댓글">
-          <Btn label="댓글 달기" icon={<MessageSquarePlus size={15} />} disabled={locked || editor?.state.selection.empty} onClick={addComment}>댓글 달기</Btn>
+          <Btn label="댓글 달기" icon={<MessageSquarePlus size={15} />} disabled={locked || editor?.state.selection.empty} unsupported={htmlMode} onClick={addComment}>댓글 달기</Btn>
           <Btn
+            unsupported={htmlMode}
             label="댓글 패널 열기/닫기"
             icon={<MessageSquare size={15} />}
             active={rightSidebarTab === "comments"}
@@ -1262,7 +1347,7 @@ export default function RibbonToolbar({
         </Group>
         <Group label="교정">
           <Btn label="찾기 및 바꾸기" icon={<Search size={15} />} active={rightSidebarTab === "find"} onClick={() => store.setRightSidebarTab("find")}>찾기/바꾸기</Btn>
-          <Btn label="겹공백·문장부호 정리" icon={<SpellCheck size={15} />} disabled={locked} onClick={onRunCleanup}>문서 정리</Btn>
+          <Btn label="겹공백·문장부호 정리" icon={<SpellCheck size={15} />} disabled={locked} unsupported={htmlMode} onClick={onRunCleanup}>문서 정리</Btn>
         </Group>
         <Group label="문서">
           <Btn label="버전 스냅샷 저장" onClick={() => store.saveSnapshot()}>버전 저장</Btn>
@@ -1272,6 +1357,7 @@ export default function RibbonToolbar({
             label="PDF 원본 대조"
             icon={<FileSearch size={15} />}
             disabled={!hasPdf}
+            unsupported={htmlMode}
             active={rightSidebarTab === "pdf"}
             onClick={() => store.setRightSidebarTab(rightSidebarTab === "pdf" ? null : "pdf")}
           >

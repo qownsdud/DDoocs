@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from app.schema import DDoocsDocument, ExportRequest, ImportResponse
+from app.schema import DDoocsDocument, ExportRequest, ImportResponse, ParseHtmlRequest
 from app.services import dispatcher, html_codec, java_bridge
 
 logger = logging.getLogger(__name__)
@@ -131,7 +131,16 @@ def export_download(req: ExportRequest) -> Response:
 @app.post("/api/documents/render-html")
 def render_html(doc: DDoocsDocument) -> HTMLResponse:
     with _http_errors():
+        if doc.rawHtml is not None:
+            return HTMLResponse(content=html_codec.sanitize_raw_html_for_print(
+                doc.rawHtml, for_headless_pdf=False))
         return HTMLResponse(content=html_codec.export_html(doc, for_print=True))
+
+
+@app.post("/api/documents/parse-html", response_model=DDoocsDocument)
+def parse_html(req: ParseHtmlRequest) -> DDoocsDocument:
+    with _http_errors():
+        return html_codec.import_html(req.html, title=req.title, preserve_raw=False)
 
 
 @app.get("/api/workspace/files")

@@ -105,7 +105,17 @@ def _print_with_story(html: str, page: PageSetup, work: Path) -> bytes:
 
 
 def export_pdf(doc: DDoocsDocument) -> bytes:
-    html = html_codec.export_html(doc, for_print=True)
+    if doc.rawHtml is not None:
+        html = html_codec.sanitize_raw_html_for_print(doc.rawHtml, for_headless_pdf=True)
+        if not re.search(r"@page\b[^}]*\bsize\s*:", html, re.IGNORECASE):
+            width, height = html_codec._page_size(doc.pageSetup)
+            fallback = (f'<style data-ddoocs-page-fallback="true">'
+                        f"@page {{ size: {html_codec._num(width)}mm {html_codec._num(height)}mm; }}</style>")
+            head_end = re.search(r"</head\s*>", html, re.IGNORECASE)
+            position = head_end.start() if head_end else 0
+            html = html[:position] + fallback + html[position:]
+    else:
+        html = html_codec.export_html(doc, for_print=True)
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         pdf_bytes = _print_with_chrome(html, work) or _print_with_story(html, doc.pageSetup, work)

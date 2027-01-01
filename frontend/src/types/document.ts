@@ -159,6 +159,7 @@ export interface DDoocsDocument {
   pageSetup: PageSetup;
   blocks: BlockNode[];
   comments: CommentNode[];
+  rawHtml?: string | null;
 }
 
 export interface ImportResponse {

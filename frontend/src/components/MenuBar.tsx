@@ -14,6 +14,7 @@ import { Check } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { TableBorderPreset } from "../extensions/EnhancedTable";
 import { useEditorStore } from "../store/useEditorStore";
+import type { HtmlEditorController } from "../types/htmlEditor";
 
 export type MenuModalName =
   | "charShape"
@@ -30,6 +31,7 @@ export type MenuModalName =
 
 export interface MenuBarProps {
   editor: Editor | null;
+  htmlController?: HtmlEditorController | null;
   onOpenFile: () => void;
   onOpenSaveModal: () => void;
   onSave: () => void;
@@ -57,6 +59,7 @@ interface Menu {
 
 export default function MenuBar({
   editor,
+  htmlController = null,
   onOpenFile,
   onOpenSaveModal,
   onSave,
@@ -87,10 +90,13 @@ export default function MenuBar({
   }, [openMenu]);
 
   const { editorMode, theme, viewLayout, zoom, ribbonCollapsed, leftSidebarOpen, rightSidebarTab } = store;
-  const locked = !editor || editorMode === "view";
-  const inTable = !locked && editor.isActive("table");
+  const htmlMode = Boolean(htmlController);
+  const locked = editorMode === "view" || (!htmlMode && !editor);
+  const noTarget = !htmlMode && !editor;
+  const inTable = !locked && !htmlMode && !!editor?.isActive("table");
+  const htmlState = htmlController?.getSelectionState();
   const active = (name: string | Record<string, unknown>) =>
-    !!editor && (typeof name === "string" ? editor.isActive(name) : editor.isActive(name));
+    !htmlMode && !!editor && (typeof name === "string" ? editor.isActive(name) : editor.isActive(name));
 
   const chain = () => editor!.chain().focus();
   /** A menu item that edits the document. */
@@ -100,6 +106,16 @@ export default function MenuBar({
     ...extra,
     disabled: locked || extra.disabled,
   });
+  /** An edit that only the Tiptap editor supports. */
+  const tiptapEdit = (label: string, run: () => void, extra: Partial<MenuItem> = {}): MenuItem =>
+    edit(label, run, { ...extra, disabled: htmlMode || extra.disabled });
+  /** An edit supported by both editors. */
+  const dualEdit = (
+    label: string,
+    tiptapRun: () => void,
+    htmlRun: (controller: HtmlEditorController) => void,
+    extra: Partial<MenuItem> = {},
+  ): MenuItem => edit(label, htmlController ? () => htmlRun(htmlController) : tiptapRun, extra);
   const tableEdit = (label: string, run: () => void, shortcut?: string): MenuItem => ({
     label,
     run,
@@ -108,14 +124,25 @@ export default function MenuBar({
   });
   const modal = (label: string, name: MenuModalName, shortcut?: string): MenuItem =>
     edit(label, () => onOpenModal(name), { shortcut });
+  const tiptapModal = (label: string, name: MenuModalName, shortcut?: string): MenuItem =>
+    tiptapEdit(label, () => onOpenModal(name), { shortcut });
 
   const copyOrCut = (command: "copy" | "cut") => {
+    if (htmlController) {
+      htmlController.exec(command);
+      return;
+    }
     editor?.commands.focus();
     document.execCommand(command);
   };
   const paste = async () => {
     try {
       const text = await navigator.clipboard.readText();
+      if (htmlController) {
+        htmlController.focus();
+        htmlController.exec("insertText", text);
+        return;
+      }
       editor?.view.pasteText(text);
       editor?.commands.focus();
     } catch {
@@ -142,14 +169,19 @@ export default function MenuBar({
     {
       label: "편집",
       entries: [
-        edit("실행 취소", () => chain().undo().run(), { shortcut: "Ctrl+Z" }),
-        edit("다시 실행", () => chain().redo().run(), { shortcut: "Ctrl+Y" }),
+        dualEdit("실행 취소", () => chain().undo().run(), (html) => html.exec("undo"), { shortcut: "Ctrl+Z" }),
+        dualEdit("다시 실행", () => chain().redo().run(), (html) => html.exec("redo"), { shortcut: "Ctrl+Y" }),
         "separator",
         edit("잘라내기", () => copyOrCut("cut"), { shortcut: "Ctrl+X" }),
-        { label: "복사", run: () => copyOrCut("copy"), shortcut: "Ctrl+C", disabled: !editor },
+        { label: "복사", run: () => copyOrCut("copy"), shortcut: "Ctrl+C", disabled: noTarget },
         edit("붙여넣기", () => void paste(), { shortcut: "Ctrl+V" }),
         edit("서식 없이 붙여넣기", () => void paste(), { shortcut: "Ctrl+Shift+V" }),
-        { label: "모두 선택", run: () => chain().selectAll().run(), shortcut: "Ctrl+A", disabled: !editor },
+        {
+          label: "모두 선택",
+          run: () => (htmlController ? htmlController.exec("selectAll") : chain().selectAll().run()),
+          shortcut: "Ctrl+A",
+          disabled: noTarget,
+        },
         "separator",
         { label: "찾기...", run: () => store.setRightSidebarTab("find"), shortcut: "Ctrl+F" },
         { label: "바꾸기...", run: () => store.setRightSidebarTab("find"), shortcut: "Ctrl+H" },
@@ -179,15 +211,15 @@ export default function MenuBar({
         modal("그림...", "image"),
         edit("표...", onOpenTableDialog),
         modal("링크...", "link", "Ctrl+K"),
-        modal("수식...", "math"),
-        modal("메모", "comment"),
+        tiptapModal("수식...", "math"),
+        tiptapModal("메모", "comment"),
         "separator",
-        edit("글상자 (콜아웃)", () =>
+        tiptapEdit("글상자 (콜아웃)", () =>
           chain()
             .insertContent({ type: "calloutBox", content: [{ type: "paragraph" }] })
             .run(),
         ),
-        edit("오늘 날짜", () =>
+        tiptapEdit("오늘 날짜", () =>
           chain()
             .insertContent({
               type: "smartChip",
@@ -195,40 +227,87 @@ export default function MenuBar({
             })
             .run(),
         ),
-        edit("구분선", () => chain().setHorizontalRule().run()),
-        edit("쪽 나누기", () => chain().setPageBreak().run(), { shortcut: "Ctrl+Enter" }),
+        dualEdit(
+          "구분선",
+          () => chain().setHorizontalRule().run(),
+          (html) => html.exec("insertHorizontalRule"),
+        ),
+        tiptapEdit("쪽 나누기", () => chain().setPageBreak().run(), { shortcut: "Ctrl+Enter" }),
       ],
     },
     {
       label: "서식",
       entries: [
-        modal("글자 모양...", "charShape", "Alt+C"),
-        modal("문단 모양...", "paraShape"),
+        tiptapModal("글자 모양...", "charShape", "Alt+C"),
+        tiptapModal("문단 모양...", "paraShape"),
         "separator",
-        edit("진하게", () => chain().toggleBold().run(), { shortcut: "Ctrl+B", checked: active("bold") }),
-        edit("기울임", () => chain().toggleItalic().run(), { shortcut: "Ctrl+I", checked: active("italic") }),
-        edit("밑줄", () => chain().toggleUnderline().run(), { shortcut: "Ctrl+U", checked: active("underline") }),
-        edit("취소선", () => chain().toggleStrike().run(), { checked: active("strike") }),
-        edit("위 첨자", () => chain().unsetSubscript().toggleSuperscript().run(), { checked: active("superscript") }),
-        edit("아래 첨자", () => chain().unsetSuperscript().toggleSubscript().run(), { checked: active("subscript") }),
+        dualEdit("진하게", () => chain().toggleBold().run(), (html) => html.exec("bold"), {
+          shortcut: "Ctrl+B",
+          checked: htmlState ? htmlState.bold : active("bold"),
+        }),
+        dualEdit("기울임", () => chain().toggleItalic().run(), (html) => html.exec("italic"), {
+          shortcut: "Ctrl+I",
+          checked: htmlState ? htmlState.italic : active("italic"),
+        }),
+        dualEdit("밑줄", () => chain().toggleUnderline().run(), (html) => html.exec("underline"), {
+          shortcut: "Ctrl+U",
+          checked: htmlState ? htmlState.underline : active("underline"),
+        }),
+        dualEdit("취소선", () => chain().toggleStrike().run(), (html) => html.exec("strikeThrough"), {
+          checked: htmlState ? htmlState.strikethrough : active("strike"),
+        }),
+        dualEdit(
+          "위 첨자",
+          () => chain().unsetSubscript().toggleSuperscript().run(),
+          (html) => html.exec("superscript"),
+          { checked: htmlState ? htmlState.superscript : active("superscript") },
+        ),
+        dualEdit(
+          "아래 첨자",
+          () => chain().unsetSuperscript().toggleSubscript().run(),
+          (html) => html.exec("subscript"),
+          { checked: htmlState ? htmlState.subscript : active("subscript") },
+        ),
         "separator",
-        edit("자간 좁게", () => chain().adjustLetterSpacingPct(-1).run(), { shortcut: "Alt+Shift+N" }),
-        edit("자간 넓게", () => chain().adjustLetterSpacingPct(1).run(), { shortcut: "Alt+Shift+W" }),
-        edit("장평 좁게", () => chain().adjustCharScalePct(-1).run(), { shortcut: "Alt+Shift+J" }),
-        edit("장평 넓게", () => chain().adjustCharScalePct(1).run(), { shortcut: "Alt+Shift+K" }),
+        tiptapEdit("자간 좁게", () => chain().adjustLetterSpacingPct(-1).run(), { shortcut: "Alt+Shift+N" }),
+        tiptapEdit("자간 넓게", () => chain().adjustLetterSpacingPct(1).run(), { shortcut: "Alt+Shift+W" }),
+        tiptapEdit("장평 좁게", () => chain().adjustCharScalePct(-1).run(), { shortcut: "Alt+Shift+J" }),
+        tiptapEdit("장평 넓게", () => chain().adjustCharScalePct(1).run(), { shortcut: "Alt+Shift+K" }),
         "separator",
-        edit("왼쪽 정렬", () => chain().setParagraphAlign("left").run(), { checked: active({ align: "left" }) }),
-        edit("가운데 정렬", () => chain().setParagraphAlign("center").run(), { checked: active({ align: "center" }) }),
-        edit("오른쪽 정렬", () => chain().setParagraphAlign("right").run(), { checked: active({ align: "right" }) }),
-        edit("양쪽 정렬", () => chain().setParagraphAlign("justify").run(), { checked: active({ align: "justify" }) }),
-        edit("배분 정렬", () => chain().setParagraphAlign("distribute").run(), {
+        dualEdit("왼쪽 정렬", () => chain().setParagraphAlign("left").run(), (html) => html.setAlign("left"), {
+          checked: htmlState ? htmlState.align === "left" : active({ align: "left" }),
+        }),
+        dualEdit("가운데 정렬", () => chain().setParagraphAlign("center").run(), (html) => html.setAlign("center"), {
+          checked: htmlState ? htmlState.align === "center" : active({ align: "center" }),
+        }),
+        dualEdit("오른쪽 정렬", () => chain().setParagraphAlign("right").run(), (html) => html.setAlign("right"), {
+          checked: htmlState ? htmlState.align === "right" : active({ align: "right" }),
+        }),
+        dualEdit("양쪽 정렬", () => chain().setParagraphAlign("justify").run(), (html) => html.setAlign("justify"), {
+          checked: htmlState ? htmlState.align === "justify" : active({ align: "justify" }),
+        }),
+        tiptapEdit("배분 정렬", () => chain().setParagraphAlign("distribute").run(), {
           checked: active({ align: "distribute" }),
         }),
         "separator",
-        edit("글머리표 목록", () => chain().toggleBulletList().run(), { checked: active("bulletList") }),
-        edit("번호 목록", () => chain().toggleOrderedList().run(), { checked: active("orderedList") }),
-        edit("할 일 목록", () => chain().toggleTaskList().run(), { checked: active("taskList") }),
-        edit("서식 지우기", () => chain().unsetAllMarks().run()),
+        dualEdit(
+          "글머리표 목록",
+          () => chain().toggleBulletList().run(),
+          (html) => html.exec("insertUnorderedList"),
+          { checked: htmlState ? htmlState.unorderedList : active("bulletList") },
+        ),
+        dualEdit(
+          "번호 목록",
+          () => chain().toggleOrderedList().run(),
+          (html) => html.exec("insertOrderedList"),
+          { checked: htmlState ? htmlState.orderedList : active("orderedList") },
+        ),
+        tiptapEdit("할 일 목록", () => chain().toggleTaskList().run(), { checked: active("taskList") }),
+        dualEdit(
+          "서식 지우기",
+          () => chain().unsetAllMarks().run(),
+          (html) => html.clearFormatting(),
+        ),
       ],
     },
     {
@@ -260,7 +339,7 @@ export default function MenuBar({
       label: "쪽",
       entries: [
         modal("편집 용지...", "pageSetup"),
-        edit("쪽 나누기", () => chain().setPageBreak().run(), { shortcut: "Ctrl+Enter" }),
+        tiptapEdit("쪽 나누기", () => chain().setPageBreak().run(), { shortcut: "Ctrl+Enter" }),
         "separator",
         edit(
           "쪽 번호 표시",
@@ -281,14 +360,14 @@ export default function MenuBar({
         { label: "제안 모드", run: () => store.setEditorMode("suggest"), checked: editorMode === "suggest" },
         { label: "읽기 모드", run: () => store.setEditorMode("view"), checked: editorMode === "view" },
         "separator",
-        modal("새 메모...", "comment"),
+        tiptapModal("새 메모...", "comment"),
         {
           label: "메모 패널",
           run: () => store.setRightSidebarTab(rightSidebarTab === "comments" ? null : "comments"),
           checked: rightSidebarTab === "comments",
         },
         "separator",
-        edit("문서 자동 정리", onRunCleanup),
+        tiptapEdit("문서 자동 정리", onRunCleanup),
         { label: "글자 수 세기...", run: () => onOpenModal("wordCount") },
       ],
     },

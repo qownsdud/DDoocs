@@ -79,8 +79,21 @@ def export_document(doc: DDoocsDocument, fmt: str) -> tuple[bytes, str, str]:
     if fmt == "htm":
         fmt = "html"
 
+    # Office codecs only read blocks, so they are rebuilt from the (possibly edited) raw HTML.
+    if doc.rawHtml is not None and fmt in ("docx", "doc", "hwp", "hwpx"):
+        effective = html_codec.import_html(doc.rawHtml, title=doc.metadata.title, preserve_raw=False)
+        effective.metadata.title = doc.metadata.title
+        effective.comments = doc.comments
+        effective.pageSetup = doc.pageSetup
+        if doc.metadata.author:
+            effective.metadata.author = doc.metadata.author
+        doc = effective
+
     if fmt == "html":
-        data = html_codec.export_html(doc).encode("utf-8")
+        # A source declaring EUC-KR/CP949 must not keep that label on UTF-8 bytes.
+        html = (html_codec.normalize_html_charset_utf8(doc.rawHtml) if doc.rawHtml is not None
+                else html_codec.export_html(doc))
+        data = html.encode("utf-8")
     elif fmt == "pdf":
         data = pdf_codec.export_pdf(doc)
     elif fmt == "docx":

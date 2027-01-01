@@ -17,6 +17,7 @@ import StarterKit from "@tiptap/starter-kit";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { documentToTiptap, tiptapToDocument } from "./ast/converter";
 import ContextMenu, { safeHref } from "./components/ContextMenu";
+import HtmlVisualCanvas, { type HtmlVisualCanvasProps } from "./components/HtmlVisualCanvas";
 import LeftSidebar from "./components/LeftSidebar";
 import { LobbyScreen } from "./components/LobbyScreen";
 import MenuBar from "./components/MenuBar";
@@ -53,6 +54,7 @@ import { Pagination } from "./extensions/Pagination";
 import { ParagraphStyle } from "./extensions/ParagraphStyle";
 import { isDesktopMode, useEditorStore } from "./store/useEditorStore";
 import { DEFAULT_TEXT_STYLE, FORMAT_LABELS, type DDoocsDocument, type DocumentFormat } from "./types/document";
+import type { HtmlEditorController } from "./types/htmlEditor";
 
 const DEBOUNCE_MS = 150;
 const INDENT_STEP_PT = 10;
@@ -283,6 +285,8 @@ function printInFrame(html: string): void {
     target.focus();
     target.print();
   };
+  // No `allow-scripts`: printed raw HTML must never run in the app origin.
+  frame.setAttribute("sandbox", "allow-same-origin allow-modals");
   frame.srcdoc = html;
   document.body.appendChild(frame);
 }
@@ -354,6 +358,13 @@ function handleTab(view: EditorView, event: KeyboardEvent): boolean {
   return true;
 }
 
+/** Shows the find panel, optionally pre-filled with `query`. */
+function openFindPanel(showPanel: () => void, query?: string): void {
+  showPanel();
+  // The panel may not be mounted yet.
+  setTimeout(() => window.dispatchEvent(new CustomEvent("ddoocs:find", { detail: { query } })), 0);
+}
+
 /* ----------------------------------- App ---------------------------------- */
 
 export default function App() {
@@ -375,6 +386,22 @@ export default function App() {
   const closingRef = useRef(closingUnsaved);
   closingRef.current = closingUnsaved;
 
+  const [htmlController, setHtmlController] = useState<HtmlEditorController | null>(null);
+  const htmlControllerRef = useRef<HtmlEditorController | null>(null);
+  htmlControllerRef.current = htmlController;
+  const [convertingHtml, setConvertingHtml] = useState(false);
+  const convertingRef = useRef(false);
+  const isRawHtml = Boolean(activeTab.doc.rawHtml);
+
+  const handleHtmlControllerReady = useCallback((controller: HtmlEditorController | null) => {
+    htmlControllerRef.current = controller;
+    setHtmlController(controller);
+  }, []);
+
+  useEffect(() => {
+    if (!isRawHtml || activeView !== "editor") setHtmlController(null);
+  }, [isRawHtml, activeView]);
+
   /** Which tab and which `blocks` array the editor currently shows. */
   const loadedRef = useRef<{ tabId: string; blocks: unknown } | null>(null);
   const pendingRef = useRef<{ editor: CoreEditor; tabId: string; timer: ReturnType<typeof setTimeout> } | null>(null);
@@ -385,8 +412,16 @@ export default function App() {
   }, []);
 
   /** Writes the editor content to the tab it was loaded from and returns what was written. */
-  const flush = useCallback((): { tabId: string; doc: DDoocsDocument } | undefined => {
+  const flush = useCallback((): { tabId: string; doc: DDoocsDocument } | null | undefined => {
     const pending = pendingRef.current;
+    const { activeTab: active } = storeRef.current;
+    const controller = htmlControllerRef.current;
+    // A pending Tiptap edit belongs to a block document and is written first.
+    if (!pending && active.doc.rawHtml && controller) {
+      const latest = controller.flush();
+      if (latest === null || latest === active.doc.rawHtml) return null;
+      return { tabId: active.id, doc: { ...active.doc, rawHtml: latest } };
+    }
     if (!pending) return;
     cancelPending();
     const tab = storeRef.current.tabs.find((t) => t.id === pending.tabId);
@@ -503,6 +538,13 @@ export default function App() {
       if (editor.isDestroyed) return;
       const { activeTab: tab } = storeRef.current;
       const loaded = loadedRef.current;
+      // Raw HTML is shown by `HtmlVisualCanvas`; the hidden editor is not refilled.
+      if (tab.doc.rawHtml) {
+        if (pendingRef.current?.tabId === tab.id) cancelPending();
+        else if (pendingRef.current) flush();
+        setF5Level(0);
+        return;
+      }
       // Title, page setup and comment edits keep `blocks`, so the cursor stays put.
       if (loaded?.tabId === tab.id && loaded.blocks === tab.doc.blocks) return;
       // Unsaved typing goes to the previous tab; an external change to this tab wins.
@@ -654,8 +696,44 @@ export default function App() {
     }
   }, [flush]);
 
+  const handleConvertToStandard = useCallback(async () => {
+    if (convertingRef.current) return;
+    const tab = storeRef.current.activeTab;
+    if (!tab.doc.rawHtml) return;
+    convertingRef.current = true;
+    setConvertingHtml(true);
+    try {
+      const latest = htmlControllerRef.current?.flush() ?? tab.doc.rawHtml;
+      await storeRef.current.convertRawHtmlToStandard(tab.id, latest);
+    } catch {
+      // The store already shows an error toast.
+    } finally {
+      convertingRef.current = false;
+      setConvertingHtml(false);
+    }
+  }, []);
+
+  const handleHtmlShortcut = useCallback(
+    (action: Parameters<HtmlVisualCanvasProps["onShortcut"]>[0]) => {
+      if (modalRef.current || closingRef.current) return;
+      const actions: Record<typeof action, () => void> = {
+        save,
+        saveAs: () => openModal("save"),
+        open: openFile,
+        print: () => void print(),
+        find: () => openFindPanel(() => storeRef.current.setRightSidebarTab("find")),
+        newTab: () => {
+          flush();
+          storeRef.current.createNewTab();
+        },
+      };
+      actions[action]();
+    },
+    [save, openModal, openFile, print, flush],
+  );
+
   const runCleanup = useCallback(() => {
-    if (!editor || !editor.isEditable) return;
+    if (!editor || !editor.isEditable || storeRef.current.activeTab.doc.rawHtml) return;
     const count = collapseSpaces(editor);
     storeRef.current.showToast(
       count ? `겹공백 ${count}곳을 정리했습니다.` : "정리할 겹공백이 없습니다.",
@@ -665,7 +743,7 @@ export default function App() {
 
   const applyBorder = useCallback(
     (preset: TableBorderPreset) => {
-      if (editor) applyTableBorderPreset(editor, preset);
+      if (editor && !storeRef.current.activeTab.doc.rawHtml) applyTableBorderPreset(editor, preset);
     },
     [editor],
   );
@@ -680,6 +758,7 @@ export default function App() {
   const saveAndClose = async () => {
     setSavingBeforeClose(true);
     try {
+      flush();
       const { tabs, saveDesktopPath, saveNativeFile } = storeRef.current;
       for (const tab of tabs.filter((t) => t.dirty)) {
         const path = tab.workspacePath;
@@ -716,17 +795,17 @@ export default function App() {
       const mod = event.ctrlKey || event.metaKey;
       let action: (() => void) | undefined;
 
-      const editable = !!editor && storeRef.current.editorMode !== "view";
+      // Tiptap commands must not reach the hidden editor while raw HTML is shown.
+      const raw = Boolean(storeRef.current.activeTab.doc.rawHtml);
+      const editable = !!editor && !raw && storeRef.current.editorMode !== "view";
       const openFind = () => {
         let query: string | undefined;
-        if (editor && !editor.state.selection.empty) {
+        if (!raw && editor && !editor.state.selection.empty) {
           const { from, to } = editor.state.selection;
           const text = editor.state.doc.textBetween(from, to, "\n");
           if (text && text.length <= 100 && !text.includes("\n")) query = text;
         }
-        storeRef.current.setRightSidebarTab("find");
-        // The panel may not be mounted yet.
-        setTimeout(() => window.dispatchEvent(new CustomEvent("ddoocs:find", { detail: { query } })), 0);
+        openFindPanel(() => storeRef.current.setRightSidebarTab("find"), query);
       };
 
       if (mod && !event.altKey) {
@@ -798,7 +877,7 @@ export default function App() {
         }
       } else if (mod && event.altKey && !event.shiftKey && event.code === "KeyM" && editable) {
         action = () => openModal("comment");
-      } else if (!mod && event.altKey && event.shiftKey && editor?.isEditable) {
+      } else if (!mod && event.altKey && event.shiftKey && !raw && editor?.isEditable) {
         if (event.code === "KeyA") action = () => editor.commands.adjustLineHeightPct(LINE_HEIGHT_STEP);
         if (event.code === "KeyZ") action = () => editor.commands.adjustLineHeightPct(-LINE_HEIGHT_STEP);
       }
@@ -817,6 +896,8 @@ export default function App() {
     const onWheel = (event: WheelEvent) => {
       if (!(event.ctrlKey || event.metaKey)) return;
       if (storeRef.current.activeView !== "editor") return;
+      // `HtmlVisualCanvas` zooms on its own container; do not zoom twice.
+      if (event.defaultPrevented && storeRef.current.activeTab.doc.rawHtml) return;
       event.preventDefault();
       const step = event.deltaY < 0 ? 10 : -10;
       storeRef.current.setZoom(storeRef.current.zoom + step);
@@ -904,8 +985,8 @@ export default function App() {
       setDragging(false);
       const files = Array.from(event.dataTransfer?.files ?? []);
       const { activeView: view, editorMode: mode, showToast } = storeRef.current;
-      const images =
-        view === "editor" && mode !== "view" ? files.filter((file) => file.type.startsWith("image/")) : [];
+      const takesImages = view === "editor" && mode !== "view" && !storeRef.current.activeTab.doc.rawHtml;
+      const images = takesImages ? files.filter((file) => file.type.startsWith("image/")) : [];
       const documents = files.filter((file) => !images.includes(file) && formatOfName(file.name));
       if (!documents.length && !images.length) {
         showToast("지원하지 않는 파일 형식입니다.", "error");
@@ -947,6 +1028,7 @@ export default function App() {
 
   /* ----------------------------------- Layout ------------------------------- */
 
+  const activeHtmlController = isRawHtml ? htmlController : null;
   const setup = activeTab.doc.pageSetup;
   const landscape = setup.orientation === "landscape";
   const pageWidthMm = landscape ? Math.max(setup.widthMm, setup.heightMm) : setup.widthMm;
@@ -1054,9 +1136,11 @@ export default function App() {
         onRunCleanup={runCleanup}
         onOpenTableDialog={() => openModal("table")}
         onApplyBorderPreset={applyBorder}
+        htmlController={activeHtmlController}
       />
       <RibbonToolbar
         editor={editor}
+        htmlController={activeHtmlController}
         onOpenModal={openModal}
         onRunCleanup={runCleanup}
         onAddComment={() => openModal("comment")}
@@ -1065,49 +1149,96 @@ export default function App() {
       />
 
       <div className="flex min-h-0 flex-1">
-        <LeftSidebar editor={editor} />
+        <LeftSidebar editor={editor} htmlController={activeHtmlController} />
         <main className="ddoocs-canvas flex min-h-0 min-w-0 flex-1 flex-col">
-          <div className="shrink-0 overflow-hidden bg-[#eef1f5] dark:bg-[#0f172a] [.theme-sepia_&]:bg-[#e9e0cf] print:hidden">
-            <Ruler
-              widthMm={pageWidthMm}
-              zoom={zoom}
-              marginLeftMm={setup.marginLeftMm}
-              marginRightMm={setup.marginRightMm}
-              onMarginChange={(marginLeftMm, marginRightMm) =>
-                store.updatePageSetup({ marginLeftMm, marginRightMm })
-              }
-            />
-          </div>
-          <PageCanvas
-            editor={editor}
-            onPageMetrics={(current, total) => setPageMetrics({ current, total })}
-          >
-            <SlashMenu editor={editor} onInsertImage={() => openModal("image")} onOpenMath={() => openModal("math")} />
-            <SelectionBubble
-              editor={editor}
-              onAddComment={() => openModal("comment")}
-              onEditLink={() => openModal("link")}
-            />
-            <ContextMenu
-              editor={editor}
-              onOpenModal={openModal}
-              onApplyBorderPreset={applyBorder}
-              onAddComment={() => openModal("comment")}
-            />
-          </PageCanvas>
+          {isRawHtml ? (
+            <>
+              <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 bg-[#f8fafc] px-3 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 [.theme-sepia_&]:border-[#d9ccab] [.theme-sepia_&]:bg-[#efe5ce] [.theme-sepia_&]:text-[#43342a] print:hidden">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="shrink-0 rounded bg-emerald-100 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300">
+                    HTML 원본 비주얼 모드
+                  </span>
+                  <span className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                    원본 CSS·레이아웃 그대로 열람·편집·저장
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={convertingHtml || editorMode === "view"}
+                  onClick={() => void handleConvertToStandard()}
+                  className="shrink-0 rounded border border-slate-300 bg-white px-2.5 py-0.5 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:cursor-default disabled:opacity-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 [.theme-sepia_&]:border-[#c9b78f] [.theme-sepia_&]:bg-[#fbf6e9]"
+                >
+                  {convertingHtml ? "변환 중..." : "표준 문서 편집으로 변환"}
+                </button>
+              </div>
+              <HtmlVisualCanvas
+                tabId={activeTab.id}
+                rawHtml={activeTab.doc.rawHtml!}
+                zoom={zoom}
+                editorMode={editorMode}
+                onChangeRawHtml={store.updateRawHtml}
+                onControllerReady={handleHtmlControllerReady}
+                onPageMetrics={(current, total) => setPageMetrics({ current, total })}
+                onZoomDelta={(delta) => storeRef.current.setZoom(storeRef.current.zoom + delta)}
+                onShortcut={handleHtmlShortcut}
+              />
+            </>
+          ) : (
+            <>
+              <div className="shrink-0 overflow-hidden bg-[#eef1f5] dark:bg-[#0f172a] [.theme-sepia_&]:bg-[#e9e0cf] print:hidden">
+                <Ruler
+                  widthMm={pageWidthMm}
+                  zoom={zoom}
+                  marginLeftMm={setup.marginLeftMm}
+                  marginRightMm={setup.marginRightMm}
+                  onMarginChange={(marginLeftMm, marginRightMm) =>
+                    store.updatePageSetup({ marginLeftMm, marginRightMm })
+                  }
+                />
+              </div>
+              <PageCanvas
+                editor={editor}
+                onPageMetrics={(current, total) => setPageMetrics({ current, total })}
+              >
+                <SlashMenu
+                  editor={editor}
+                  onInsertImage={() => openModal("image")}
+                  onOpenMath={() => openModal("math")}
+                />
+                <SelectionBubble
+                  editor={editor}
+                  onAddComment={() => openModal("comment")}
+                  onEditLink={() => openModal("link")}
+                />
+                <ContextMenu
+                  editor={editor}
+                  onOpenModal={openModal}
+                  onApplyBorderPreset={applyBorder}
+                  onAddComment={() => openModal("comment")}
+                />
+              </PageCanvas>
+            </>
+          )}
         </main>
-        <RightSidebar editor={editor} />
+        <RightSidebar editor={editor} htmlController={activeHtmlController} />
       </div>
 
       <StatusBar
         editor={editor}
+        htmlController={activeHtmlController}
         currentPage={pageMetrics.current}
         totalPages={pageMetrics.total}
         f5Level={f5Level}
         onOpenWordCount={() => openModal("wordCount")}
       />
 
-      <Modals activeModal={activeModal} onClose={closeModal} editor={editor} initialMath={initialMath} />
+      <Modals
+        activeModal={activeModal}
+        onClose={closeModal}
+        editor={editor}
+        initialMath={initialMath}
+        htmlController={activeHtmlController}
+      />
 
       <input ref={fileRef} type="file" accept={ACCEPT} className="hidden" onChange={onFileChosen} />
       {dropOverlayEl}

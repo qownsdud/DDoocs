@@ -172,6 +172,12 @@ class DDoocsDocument(DocModel):
     pageSetup: PageSetup = Field(default_factory=PageSetup)
     blocks: list[BlockNode] = Field(default_factory=list)
     comments: list[CommentNode] = Field(default_factory=list)
+    rawHtml: str | None = None
+
+
+class ParseHtmlRequest(DocModel):
+    html: str
+    title: str = "제목 없는 문서"
 
 
 class ExportRequest(DocModel):

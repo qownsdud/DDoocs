@@ -22,7 +22,7 @@ from app.schema import (  # noqa: E402
     BlockNode, DDoocsDocument, InlineNode, Metadata, PageSetup, ParagraphStyle,
     TableCellNode, TableRowNode, TextStyle,
 )
-from app.services import dispatcher, pdf_codec  # noqa: E402
+from app.services import dispatcher, html_codec, pdf_codec  # noqa: E402
 
 FORMATS = ["html", "pdf", "doc", "docx", "hwp", "hwpx"]
 TITLE = "DDoocs 통합 문서 테스트"
@@ -353,3 +353,130 @@ def test_chrome_env_strips_pyinstaller_ld_library_path(
         monkeypatch.setenv("LD_LIBRARY_PATH_ORIG", original)
 
     assert pdf_codec._chrome_env().get("LD_LIBRARY_PATH") == original
+
+
+# ====================================================================== rawHtml
+
+def test_foreign_html_preserves_raw_html_while_own_omits_it() -> None:
+    foreign = """<!DOCTYPE html>
+<html lang="ko">
+<head><meta charset="utf-8"><style>.page { width: 210mm; } .hdr { display: flex; }</style></head>
+<body><div class="page"><div class="hdr">원본 CV</div></div></body>
+</html>"""
+
+    doc = html_codec.import_html(foreign)
+
+    assert doc.rawHtml is not None
+    for expected in (".page { width: 210mm; }", "display: flex", "원본 CV"):
+        assert expected in doc.rawHtml
+
+    own = DDoocsDocument(blocks=[BlockNode(type="paragraph", inlines=[InlineNode(text="자체 문서")])])
+    reimported = html_codec.import_html(html_codec.export_html(own))
+
+    assert reimported.rawHtml is None
+
+
+def test_raw_html_export_html_pdf_docx_hwpx() -> None:
+    foreign = """<!DOCTYPE html>
+<html lang="ko">
+<head><meta charset="utf-8">
+<style>body { color: #112233; } .box { border: 1px solid red; }</style></head>
+<body>
+<script>alert(1)</script>
+<div class="box">수정된 내용 12345</div>
+<img src="https://example.com/pixel.png" onerror="alert(2)">
+</body>
+</html>"""
+    edited = "편집 완료 98765"
+
+    doc = html_codec.import_html(foreign)
+    assert doc.rawHtml is not None
+    doc.rawHtml = doc.rawHtml.replace("수정된 내용 12345", edited)
+
+    data, _, _ = dispatcher.export_document(doc, "html")
+    html = data.decode("utf-8")
+    assert html == doc.rawHtml
+    assert ".box { border: 1px solid red; }" in html
+    assert edited in html
+
+    data, _, _ = dispatcher.export_document(doc, "pdf")
+    with fitz.open(stream=data, filetype="pdf") as pdf:
+        assert edited in "".join(page.get_text() for page in pdf)
+        assert "ddoocs-source.json" in pdf.embfile_names()
+
+    for fmt in ("docx", "hwpx"):
+        data, _, _ = dispatcher.export_document(doc, fmt)
+        imported = dispatcher.import_document(data, f"out.{fmt}").document
+        assert edited in _text(imported.blocks), fmt
+
+
+def test_sanitize_raw_html_for_print_strips_scripts_and_headless_ssrf() -> None:
+    raw = """<!DOCTYPE html>
+<html>
+<head>
+<link rel="stylesheet" href="https://evil.example/a.css">
+<style>@import url("https://evil.example/b.css"); .page { width: 210mm; }</style>
+</head>
+<body>
+<script>alert(1)</script>
+<div onclick="steal()">본문</div>
+<a href="javascript:alert(2)">링크</a>
+<img src="file:///etc/passwd">
+<img src="https://evil.example/x.png">
+<img src="data:image/png;base64,iVBORw0KGgo=">
+</body>
+</html>"""
+
+    html = html_codec.sanitize_raw_html_for_print(raw, for_headless_pdf=True)
+
+    lowered = html.lower()
+    for forbidden in ("<script", "alert(", "onclick", "steal()", "javascript:", "<link",
+                      "@import", "file:", "evil.example"):
+        assert forbidden not in lowered, forbidden
+    assert "data:image/png;base64,iVBORw0KGgo=" in html
+    assert ".page { width: 210mm; }" in html
+    assert lowered.startswith("<!doctype html>")
+
+
+def test_sanitize_csp_refresh_svg_mxss_and_charset() -> None:
+    raw = ('<html><head><meta http-equiv="Refresh" content="0;url=https://evil.example">'
+           '</head><body><svg><style><img src=x onerror=alert(1)></style></svg></body></html>')
+
+    for headless in (True, False):
+        html = html_codec.sanitize_raw_html_for_print(raw, for_headless_pdf=headless)
+        assert 'http-equiv="Content-Security-Policy"' in html
+        assert "default-src 'none'" in html
+        assert "evil.example" not in html
+        assert "<img" not in html
+
+    legacy = ('<meta charset="euc-kr"><meta http-equiv="Content-Type" '
+              'content="text/html; charset=CP949"><p>charset=euc-kr</p>')
+    assert html_codec.normalize_html_charset_utf8(legacy) == (
+        '<meta charset="utf-8"><meta http-equiv="Content-Type" '
+        'content="text/html; charset=utf-8"><p>charset=euc-kr</p>')
+
+
+def test_api_render_raw_html_and_parse_html(client: TestClient) -> None:
+    document = DDoocsDocument(
+        rawHtml="<style>.cv-header{display:flex;}</style><script>bad()</script><p>미리보기</p>",
+    )
+
+    rendered = client.post("/api/documents/render-html", json=document.to_json_dict())
+
+    assert rendered.status_code == 200, rendered.text
+    assert ".cv-header{display:flex;}" in rendered.text
+    assert "미리보기" in rendered.text
+    assert "<script" not in rendered.text
+    assert "bad()" not in rendered.text
+
+    parsed = client.post("/api/documents/parse-html", json={
+        "html": "<html><body><h1>제목</h1><p>본문</p></body></html>", "title": "변환됨",
+    })
+
+    assert parsed.status_code == 200, parsed.text
+    body = parsed.json()
+    assert body.get("rawHtml") is None
+    assert body["metadata"]["title"] == "변환됨"
+    text = _text(DDoocsDocument.model_validate(body).blocks)
+    assert "제목" in text
+    assert "본문" in text

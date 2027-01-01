@@ -1318,7 +1318,129 @@ def _meta_json(soup: BeautifulSoup, name: str) -> Any:
     return _load_json(tag.get("content")) if tag is not None else None
 
 
-def import_html(html_bytes: bytes | str, title: str = DEFAULT_TITLE) -> DDoocsDocument:
+_CSS_URL = re.compile(
+    r"""url\(\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^)]*?))\s*(?:\)|$)""", re.IGNORECASE)
+_CSS_IMPORT = re.compile(
+    r"""@import\b\s*(?:url\(\s*(?:"[^"]*"|'[^']*'|[^)]*)\s*\)|"[^"]*"|'[^']*')?[^;]*(?:;|$)""",
+    re.IGNORECASE)
+_CSP_HEADLESS = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:;"
+_CSP_PREVIEW = ("default-src 'none'; img-src data: https: http:; style-src 'unsafe-inline'; "
+                "font-src data: https: http:;")
+# Comments and raw-text elements are matched only so that meta-like text inside them is skipped.
+_META_OR_RAW = re.compile(
+    r"""<!--.*?-->|<(script|style)\b.*?</\1\s*>|(<meta\b(?:"[^"]*"|'[^']*'|[^>"'])*>)""",
+    re.IGNORECASE | re.DOTALL)
+_ATTRIBUTE = re.compile(r"""([^\s=/<>"']+)(\s*=\s*)("[^"]*"|'[^']*'|[^\s>]+)""")
+
+
+def _strip_external_css_urls(css: str) -> str:
+    def replace(match: re.Match[str]) -> str:
+        target = next((g for g in match.groups() if g is not None), "")
+        return match.group(0) if target.strip().lower().startswith("data:") else "none"
+
+    return _CSS_URL.sub(replace, css)
+
+
+def normalize_html_charset_utf8(raw_html: str) -> str:
+    """Rewrites only the charset declarations, for HTML that is about to be saved as UTF-8."""
+    def fix_meta(match: re.Match[str]) -> str:
+        tag = match.group(2)
+        if tag is None:
+            return match.group(0)
+        attributes = {m.group(1).lower(): m for m in _ATTRIBUTE.finditer(tag)}
+
+        def value_of(name: str) -> str:
+            found = attributes.get(name)
+            return found.group(3).strip("\"'").strip().lower() if found else ""
+
+        if "charset" in attributes:
+            if value_of("charset") == "utf-8":
+                return tag
+            start, end = attributes["charset"].span(3)
+            return tag[:start] + '"utf-8"' + tag[end:]
+        if value_of("http-equiv") != "content-type" or "content" not in attributes:
+            return tag
+        start, end = attributes["content"].span(3)
+        content = re.sub(r"(charset\s*=\s*)[A-Za-z0-9_\-:.]+", r"\g<1>utf-8", tag[start:end],
+                         flags=re.IGNORECASE)
+        return tag[:start] + content + tag[end:]
+
+    return _META_OR_RAW.sub(fix_meta, raw_html)
+
+
+def _insert_csp(soup: BeautifulSoup, policy: str) -> None:
+    root = soup.find("html", recursive=False)
+    parent = root if root is not None else soup
+    head = parent.find("head", recursive=False)
+    if head is None:
+        head = soup.new_tag("head")
+        # Without <html>, the new head must still follow the doctype.
+        position = 0 if root is not None else sum(isinstance(n, PreformattedString) for n in soup.contents[:1])
+        parent.insert(position, head)
+    head.insert(0, soup.new_tag("meta", attrs={"http-equiv": "Content-Security-Policy", "content": policy}))
+
+
+def sanitize_raw_html_for_print(raw_html: str, *, for_headless_pdf: bool = False) -> str:
+    """Removes executable content from foreign HTML while keeping its layout and text as-is."""
+    doctype = re.match(r"^\s*(<!doctype[^>]*>)", raw_html, re.IGNORECASE)
+    soup = BeautifulSoup(raw_html, "lxml" if len(raw_html) < 8_000_000 else "html.parser")
+    for tag in soup.find_all(["script", "noscript", "iframe", "object", "embed",
+                              "base", "frame", "frameset"]):
+        tag.decompose()
+    for tag in soup.find_all("meta", attrs={"http-equiv": True}):
+        if str(tag["http-equiv"]).strip().lower() in ("refresh", "content-security-policy"):
+            tag.decompose()
+
+    # lxml reads <svg><style> as raw text but browsers parse markup inside it (mXSS).
+    for tag in soup.find_all(["foreignobject", "animate", "set", "style"]):
+        if tag.decomposed or tag.find_parent("svg") is None:
+            continue
+        if tag.name == "style":
+            tag.string = tag.get_text().replace("<", "")
+        else:
+            tag.decompose()
+
+    for tag in soup.find_all(True):
+        for name in list(tag.attrs):
+            lowered = name.lower()
+            if lowered.startswith("on"):
+                del tag[name]
+            elif lowered in ("href", "xlink:href", "action", "formaction", "src"):
+                compact = re.sub(r"[\x00-\x20]", "", str(tag[name])).lower()
+                if compact.startswith(("javascript:", "vbscript:")):
+                    del tag[name]
+
+    if for_headless_pdf:
+        # Headless Chrome would fetch remote resources or read local files while printing.
+        for link in soup.find_all("link", href=True):
+            link.decompose()
+        for style in soup.find_all("style"):
+            style.string = _strip_external_css_urls(_CSS_IMPORT.sub("", style.get_text()))
+        for tag in soup.find_all(style=True):
+            tag["style"] = _strip_external_css_urls(str(tag["style"]))
+        for tag in soup.find_all(["video", "audio", "source", "track", "input", "use", "feimage"]):
+            for name in ("src", "poster", "href", "xlink:href", "formaction"):
+                value = tag.get(name)
+                if value is not None and _safe_url(str(value), image=True, for_print=True) is None:
+                    del tag[name]
+        for tag in soup.find_all(["img", "image"]):
+            names = ("src",) if tag.name == "img" else ("href", "xlink:href")
+            for name in names:
+                value = tag.get(name)
+                if value is not None and _safe_url(str(value), image=True, for_print=True) is None:
+                    del tag[name]
+            if tag.name == "img" and tag.has_attr("srcset"):
+                del tag["srcset"]
+
+    _insert_csp(soup, _CSP_HEADLESS if for_headless_pdf else _CSP_PREVIEW)
+    html = str(soup)
+    if doctype and not html.lstrip().lower().startswith("<!doctype"):
+        html = doctype.group(1) + "\n" + html
+    return html
+
+
+def import_html(html_bytes: bytes | str, title: str = DEFAULT_TITLE, *,
+                preserve_raw: bool = True) -> DDoocsDocument:
     markup = html_bytes if isinstance(html_bytes, str) else _decode(html_bytes)
     # libxml2 silently truncates very large values (embedded images); use the stdlib parser then.
     soup = BeautifulSoup(markup, "lxml" if len(markup) < 8_000_000 else "html.parser")
@@ -1369,4 +1491,6 @@ def import_html(html_bytes: bytes | str, title: str = DEFAULT_TITLE) -> DDoocsDo
         para.indentLeftPt = para.spaceBeforePt = para.spaceAfterPt = 0.0
     blocks = importer.container(list(root.children), text, para)
 
-    return DDoocsDocument(metadata=metadata, pageSetup=page, blocks=blocks, comments=comments)
+    raw_html = markup if (preserve_raw and not own) else None
+    return DDoocsDocument(metadata=metadata, pageSetup=page, blocks=blocks, comments=comments,
+                          rawHtml=raw_html)
